@@ -1,70 +1,153 @@
-# telegram-userbot-cli
+# telegram-agentcli
 
-[![CI](https://github.com/noexcs/telegram-cli/actions/workflows/ci.yml/badge.svg)](https://github.com/noexcs/telegram-cli/actions/workflows/ci.yml)
-[![PyPI](https://img.shields.io/pypi/v/telegram-userbot-cli.svg)](https://pypi.org/project/telegram-userbot-cli/)
+Connect your AI agent to Telegram through MCP or the Telegram Skill. Ask it to compare unread chats across accounts, check admins, send messages or make a group public. Handle sign-in and two-step verification in a temporary browser page. Run `tg` directly for terminal work and scripts.
 
-Standalone Telegram command-line client. Connects directly to Telegram via
-[Telethon](https://github.com/LonamiWebs/Telethon) (MTProto userbot) — **no MCP,
-no daemon, no external service**. Everything the CLI does lives in the CLI.
+[简体中文](README-zh.md) · [MCP](#mcp) · [Skill](#skill) · [CLI reference](#commands) · [Planned work](#planned-work) · [Releases](https://github.com/moeacgx/telegram-agentcli/releases)
 
-[中文说明](README-zh.md) · [Roadmap](ROADMAP.md)
+## Try asking your agent
 
-## Features
+| Request | What happens | Access |
+| --- | --- | --- |
+| Check unread chats on work and personal. Report each account separately. | Queries both accounts in parallel | MCP / Skill |
+| Read the last 20 messages in Readers on work and list open questions. | Retrieves history for the agent to summarize | MCP / Skill |
+| Make the work group public as `@example_group` and give me the link. | Verifies the group ID, sets the username and returns its link | MCP / Skill |
+| Preview a channel transfer to `@example_user` so I can check the recipient. | Shows the channel and recipient for review | MCP / Skill |
+| List my chat folders, including shared folders. | Runs `tg folders` | Skill |
 
-- QR-code login (`tg login --qr`) with an independent session
-- Messaging: send / reply / edit / delete / forward / polls / schedule /
-  drafts / reactions / pinning
-- Group administration: create groups/channels, invite / kick / ban,
-  admin promotion with granular rights, slow mode, forum topics, admin log
-- Chat management: archive, mute, edit title / description / photo,
-  invite links, clear history
-- Contacts, privacy settings, blocking, dialog folders, multi-account,
-  voice transcription
-- Media: download, send files / albums / voice notes / stickers / GIFs,
-  contact cards
-- Chats: list dialogs, history, pinned messages, in-chat & global search,
-  online status, common chats
-- Contacts & profile management
-- Chat resolution by name fuzzy match, `@username`, numeric id, or `me`
-  (Saved Messages), plus local aliases
+**MCP** exposes 13 tools with configurable scopes. The **Skill** uses the full local command set, including group creation, invitations, folders and media. The **CLI** works in your shell and scripts. All three share account labels and login state.
 
-## Install
+## Quick start
 
-Requires Python >= 3.10 and [uv](https://docs.astral.sh/uv/).
+Install Python 3.10+ and [uv](https://docs.astral.sh/uv/) on the machine running your agent.
 
 ```bash
-# from PyPI
-uv tool install telegram-userbot-cli   # or: pipx install telegram-userbot-cli
-
-# from source (development)
-git clone https://github.com/noexcs/telegram-cli.git
-cd telegram-cli
-uv tool install -e .
+git clone https://github.com/moeacgx/telegram-agentcli.git
+cd telegram-agentcli
+uv tool install -e ".[mcp]"
+tg login --account work --web
 ```
 
-The `tg` command lands in `~/.local/bin/tg` (make sure `~/.local/bin` is on
-your PATH).
+Open the complete `url` from the command and sign in by QR code or phone. Run `tg me --account work` to check the identity. Run `tg use work` to make it the default for future calls.
 
-## Configuration
+For just the Skill or CLI, install with `uv tool install -e .`. Your agent must be able to find the commands on `PATH`. First-time uv users can run `uv tool update-shell` and restart the terminal and agent.
 
-Copy `.env.example` to `.env` and fill in the values:
+## MCP
 
-| Variable | Meaning |
-|---|---|
-| `TELEGRAM_API_ID` / `TELEGRAM_API_HASH` | API credentials from https://my.telegram.org/apps (required) |
-| `TELEGRAM_SESSION_STRING` | Session string; generated automatically by `tg login` |
-| `TELEGRAM_PROXY_TYPE/HOST/PORT` | Proxy settings; **required** when Telegram is unreachable directly (e.g. CN networks). Common setup: `socks5` + `127.0.0.1:7890` (Clash) |
-| `TELEGRAM_PROXY_USERNAME/PASSWORD/RDNS` | Optional proxy auth / remote DNS |
-| `TELEGRAM_DEVICE_MODEL/SYSTEM_VERSION/APP_VERSION` | Optional stable device identity |
+Merge this example into an MCP client that supports stdio. It enables reading and sign-in. Once connected, ask “Which Telegram accounts are available and which one is the default?”
 
-Precedence: real environment variables > `.env` in the current directory >
-`.env` in the project root.
+```json
+{
+  "mcpServers": {
+    "telegram": {
+      "command": "tg-mcp",
+      "args": ["--scopes", "read,login"]
+    }
+  }
+}
+```
 
-## Login
+The default scope is `read`. Add `write` for sending messages and `admin` to manage public usernames, privacy or ownership. Use `read,login,write,admin` for all tools. `--scopes` takes precedence over `TG_MCP_SCOPES`.
+
+| Scope | Tools |
+| --- | --- |
+| Account and permission lookup | `telegram_accounts`, `telegram_context` |
+| `read` | `telegram_chats`, `telegram_history`, `telegram_admins` |
+| `login` | `telegram_login`, `telegram_use_account` |
+| `write` | `telegram_send` |
+| `admin` | `telegram_set_username`, `telegram_set_private`, `telegram_transfer_owner` |
+| `read`, `login` or `admin` | `telegram_task_status` |
+| `login` for sign-in, `admin` for transfers | `telegram_task_cancel` |
+
+<details>
+<summary>Tool arguments, retries and Streamable HTTP</summary>
+
+List labels with `telegram_accounts`, pass `account` on individual calls, and use
+`telegram_use_account` for an explicit default change. `telegram_chats` supports
+`account="work,personal"` with `unread_only=true`. Use a unique `request_id`
+for writes, login and account changes. Cancellation uses the task ID. Reuse the ID and arguments
+for retries within one process (up to 1024 cached requests). Cached calls that
+omit the account retain their original account across default changes. Transfer takes
+`chat_id` and `user_id`. Use `dry_run=true` for a preview. For authorized direct
+execution, pass both `confirm=true` and `two_factor_secret`. MCP clients may log
+tool arguments. The Skill can also use `--confirm --2fa-stdin`.
+
+For Streamable HTTP, set `TG_MCP_TOKEN` and run
+`tg-mcp --transport streamable-http --port 8765`. Connect to
+`http://127.0.0.1:8765/mcp` with `Authorization: Bearer <token>`.
+
+</details>
+
+## Skill
+
+Copy the entire [skills/telegram-agent](skills/telegram-agent/) directory into your agent’s skills directory, including `SKILL.md`, `agents/` and `scripts/`. For Codex the default location is `~/.codex/skills/telegram-agent/`. Reload skills and ask “Use `$telegram-agent` to list the chat folders on work.”
+
+From the repository root, check that the Skill can find `tg`.
+
+```bash
+python skills/telegram-agent/scripts/telegram.py accounts --json
+python skills/telegram-agent/scripts/telegram.py chats --account work -u --json
+```
+
+## Administrator links
+
+The Skill opens web tasks by default for `login` and `transfer-owner`. For MCP use `telegram_login` or `telegram_transfer_owner`. The administrator completes verification in the browser.
+
+```mermaid
+sequenceDiagram
+    participant A as Agent
+    participant T as telegram-agentcli
+    participant U as Administrator
+    A->>T: Start login or transfer
+    T-->>A: Return single-use URL and task ID
+    A-->>U: Share the full URL
+    U->>T: Sign in or confirm the transfer on the page
+    A->>T: Check the task ID
+    T-->>A: Return the result
+    A-->>U: Report the account and outcome
+```
+
+Send the complete returned `url` including its fragment to the requesting
+administrator. The page handles QR or phone login, two-step verification and
+ownership confirmation. Refreshing the same tab resumes the operation. Poll
+`telegram_task_status` with `task_id` until a terminal result. Only pending
+requests can be cancelled. Wait for processing requests to finish.
+If the result is `unknown`, check the original task ID and verify the outcome
+in Telegram before resubmitting. The Skill waits up to ten minutes.
+
+Each link is single-use and expires after five minutes. Local tasks use
+independent loopback ports. HTTPS reverse proxy mode uses a single fixed port
+per instance, `127.0.0.1:8766` by default, configured with `TG_WEB_PORT`. For remote
+access, reverse proxy a dedicated HTTPS origin to this loopback listener,
+preserve Origin and Authorization, disable caching and set `TG_WEB_ORIGIN`
+to the public origin, for example `https://tg-admin.example.com`.
+
+## Multiple accounts
+
+~~~sh
+tg login --account work --web
+tg login --account personal --web
+tg accounts --json
+tg chats --account work -u
+tg use work
+tg chats --account work,personal -u --json
+~~~
+
+An explicit account applies to one command. Only `tg use` changes the default
+shared by the CLI, Skill and MCP. The original account is named `default`.
+Query multiple accounts concurrently with a comma-separated list for `chats`.
+For other operations, send separate calls with explicit labels. Use exact IDs,
+@usernames or unique full dialog names for message recipients. Only the `default`
+account in the standard configuration inherits `~/.config/tg/aliases.json`.
+To deliberately bind an existing label to another Telegram ID, use
+`tg login --account work --replace-account` or pass `account="work"` and
+`replace_account=true` to `telegram_login`.
+
+## CLI login
 
 ```bash
 tg login --qr      # scan the QR with your phone (Settings → Devices → Link Desktop Device)
-tg login --phone   # fallback: SMS code flow
+tg login --phone   # phone number and Telegram login code
+tg login --web     # single-use administrator link and task ID
 tg me              # verify
 tg logout          # remove the session
 ```
@@ -73,6 +156,27 @@ tg logout          # remove the session
 > another live client (e.g. an MCP daemon). Two live clients sharing one
 > session trigger `AuthKeyDuplicatedError`.
 
+## Configuration
+
+Run `tg login --web` with the built-in Telegram API credentials (API ID 6).
+To use your own API credentials or a proxy, copy `.env.example` to
+`~/.config/telegram-agentcli/.env`. The CLI, MCP server and Skill share these settings.
+Environment variables take precedence.
+
+| Variable | Meaning |
+|---|---|
+| `TELEGRAM_API_ID` / `TELEGRAM_API_HASH` | Optional. Set both values from https://my.telegram.org/apps or leave both blank. |
+| `TELEGRAM_SESSION_STRING` | Existing session, with `_<LABEL>` suffix for named accounts |
+| `TELEGRAM_PROXY_TYPE/HOST/PORT` | Proxy settings; **required** when Telegram is unreachable directly (e.g. CN networks). Common setup: `socks5` + `127.0.0.1:7890` (Clash) |
+| `TELEGRAM_PROXY_USERNAME/PASSWORD/RDNS` | Optional proxy auth / remote DNS |
+| `TELEGRAM_DEVICE_MODEL/SYSTEM_VERSION/APP_VERSION` | Optional stable device identity |
+
+System variables take precedence. Set `TG_CONFIG_FILE` to an absolute path for an
+isolated configuration. The default installation also reads legacy settings
+from the source checkout. Each login has its own file under
+`~/.config/telegram-agentcli/accounts/` or under `<TG_CONFIG_FILE>.tg/accounts/`.
+Use a different label if an environment variable pins the current session.
+
 ## Commands
 
 ### Core
@@ -80,6 +184,9 @@ tg logout          # remove the session
 | Command | Description |
 |---|---|
 | `tg me` | Show your account info |
+| `tg login --web` | Open a temporary login session for QR or phone login |
+| `tg task-status <task_id>` | Check web login or transfer status |
+| `tg task-cancel <task_id>` | Cancel a pending web task |
 | `tg chats [keyword]` | List dialogs; `-t user/group/channel`, `-u` unread, `--archived` |
 | `tg hist <chat> [n] [--full] [--media]` | Recent messages (default 10); `--full` no text truncation, `--media` only media messages |
 | `tg send <chat> <text...>` | Send a message; `-p md/html` |
@@ -96,9 +203,9 @@ tg logout          # remove the session
 | `tg pinned <chat>` | Show pinned messages |
 | `tg poll <chat> "<question>" <opts...>` | Create a poll; `--multiple/--quiz/--public` |
 | `tg profile --name/--bio/--photo` | Update your profile |
-| `tg alias set/list/rm` | Local chat aliases (`~/.config/tg/aliases.json`) |
+| `tg alias set/list/rm` | Per-account chat aliases (`aliases/account-<label>.json`) |
 
-### Messaging & chat management (v2)
+### Messaging & chat management
 
 | Command | Description |
 |---|---|
@@ -126,7 +233,7 @@ tg logout          # remove the session
 | `tg status <user>` | Show a user's online status |
 | `tg common-chats <user>` | List chats you share with a user |
 
-### Group administration (v3)
+### Group administration
 
 | Command | Description |
 |---|---|
@@ -139,6 +246,11 @@ tg logout          # remove the session
 | `tg unban <chat> <user>` | Unban a user |
 | `tg banned <chat>` | List banned users (`--json` supported) |
 | `tg admins <chat>` | List admins with ranks |
+| `tg set-username <chat> <username>` | Make public or rename. Basic groups upgrade automatically and return the new ID and link |
+| `tg set-private <chat>` | Clear the main username and disable other active usernames. Manage invite links separately |
+| `tg transfer-owner <chat> <user> [--dry-run]` | Preview ownership transfer. Use exact IDs or @usernames for these management commands |
+| `tg transfer-owner <chat> <user> --web` | Return an administrator link to confirm and transfer ownership |
+| `tg transfer-owner <chat> <user> --confirm` | Transfer with a hidden terminal prompt for two-step verification |
 | `tg promote <chat> <user> [--title rank]` | Promote with the standard right set |
 | `tg demote <chat> <user>` | Remove admin rights |
 | `tg admin-rights <chat> <user> <flags...>` | Set exact rights: `--change-info --post-messages --edit-messages --delete-messages --ban-users --invite-users --pin-messages --add-admins --anonymous --manage-call --other --manage-topics …`; `--rank` |
@@ -147,7 +259,7 @@ tg logout          # remove the session
 | `tg topic-create <chat> <title> [text]` | Create a forum topic, optionally with a first message |
 | `tg admin-log <chat> [-n]` | Recent admin actions |
 
-### Contacts, privacy & misc (v4)
+### Contacts, privacy & misc
 
 | Command | Description |
 |---|---|
@@ -159,16 +271,17 @@ tg logout          # remove the session
 | `tg privacy get [key...]` | Show privacy settings (default: all) |
 | `tg privacy set <key> all\|contacts\|nobody` | Change a privacy setting; `--allow USER` / `--deny USER` refine it |
 | `tg block <user>` / `tg unblock <user>` / `tg blocked` | Block management |
-| `tg folders` | List dialog folders |
+| `tg folders` | List regular and shared chat folders |
 | `tg folder-create <name> --chat <c>...` | Create a folder with chats |
 | `tg folder-assign <folder> <chat...>` | Add chats to a folder |
 | `tg folder-del <folder>` | Delete a folder |
 | `tg folder-order <folder...>` | Reorder folders (pass all in the wanted order) |
-| `tg accounts` | List configured accounts |
+| `tg accounts [--json]` | List accounts and current selection |
+| `tg use <label>` | Verify and save the default account |
 | `tg login --account <label>` | Log in an additional account |
 | `tg vtr <chat> <msg_id>` | Transcribe a voice note (Telegram Premium required) |
 
-### Parity completion (v5)
+### Buttons, members and other tools
 
 | Command | Description |
 |---|---|
@@ -200,7 +313,7 @@ updates only to the newest connection of a session, so avoid running other
 `tg` commands while `listen` is active — they temporarily take update delivery
 over. (One `tg` invocation = one short-lived connection by design.)
 
-Global flags: `--account` (v1: default only), `--json` (raw JSON output).
+Global flags: `--account <label>` (per command), `--json` (raw JSON output).
 Exit codes: `0` ok, `1` command error, `2` config/connection/session error,
 `3` listen timeout, `130` interrupted.
 
@@ -213,10 +326,11 @@ Exit codes: `0` ok, `1` command error, `2` config/connection/session error,
 - **"cannot reach Telegram"** — check the proxy (e.g. Clash on
   `127.0.0.1:7890`) and `TELEGRAM_PROXY_*` in `.env`.
 
-## Roadmap
+## Planned work
 
-See [ROADMAP.md](ROADMAP.md) for the full plan (messaging enhancements, chat &
-group management, contacts, folders, multi-account, voice transcription).
+- [ ] Import Telegram Desktop `tdata` through an administrator page and bind the account to a label. Track the planned web flow in [issue #1](https://github.com/moeacgx/telegram-agentcli/issues/1).
+
+[Past milestones](ROADMAP.md)
 
 ## License & acknowledgments
 
@@ -224,3 +338,5 @@ group management, contacts, folders, multi-account, voice transcription).
 environment variable naming inspired by
 [chigwell/telegram-mcp](https://github.com/chigwell/telegram-mcp)
 (Apache-2.0).
+
+Forked from [noexcs/telegram-cli](https://github.com/noexcs/telegram-cli) and powered by [Telethon](https://github.com/LonamiWebs/Telethon).

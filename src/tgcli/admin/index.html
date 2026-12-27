@@ -1,0 +1,36 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>管理员验证 · telegram-agentcli</title>
+  <link rel="stylesheet" href="/page.css">
+  <script src="/page.js" defer></script>
+</head>
+<body>
+  <main>
+    <header><strong>telegram-agentcli</strong><span id="timer"></span></header>
+    <section aria-live="polite">
+      <p id="account">管理员验证</p>
+      <h1 id="title">正在核对链接…</h1>
+      <p id="hint"></p>
+      <div id="choices" hidden>
+        <button data-action="qr"><b>扫码登录</b><span>在已登录的手机上打开 Telegram 扫码</span></button>
+        <button data-action="phone"><b>手机号登录</b><span>输入国际区号和手机号，接收登录验证码</span></button>
+      </div>
+      <img id="qr" alt="Telegram 登录二维码" hidden>
+      <form hidden autocomplete="off">
+        <label for="value" id="label"></label>
+        <input id="value" required maxlength="1024" autocomplete="off">
+        <button id="submit" type="submit"></button>
+      </form>
+      <p role="alert" id="error"></p>
+      <footer>
+        <button data-action="back" hidden>更换登录方式</button>
+        <button data-action="cancel" hidden>取消操作</button>
+      </footer>
+    </section>
+    <aside>仅为你发起的操作授权。登录成功后，运行 telegram-agentcli 的设备将保存账号会话。</aside>
+  </main>
+</body>
+</html>

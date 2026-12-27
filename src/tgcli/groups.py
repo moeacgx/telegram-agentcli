@@ -45,8 +45,8 @@ _RIGHT_FLAGS = [
 ]
 
 
-async def _peer(client, chat):
-    return await client.get_input_entity(await resolve_chat(client, chat))
+async def _peer(client, chat, *, exact=True):
+    return await client.get_input_entity(await resolve_chat(client, chat, exact=exact))
 
 
 def _require_group(peer):
@@ -199,7 +199,7 @@ async def cmd_unban(args) -> None:
 
 async def cmd_banned(args) -> None:
     async with run_with_client(args) as client:
-        peer = await _require_channel(await _peer(client, args.chat))
+        peer = await _require_channel(await _peer(client, args.chat, exact=False))
         res = await client(
             functions.channels.GetParticipantsRequest(
                 # despite the name, Kicked (not Banned) is the filter that
@@ -228,7 +228,7 @@ async def cmd_banned(args) -> None:
 
 async def cmd_admins(args) -> None:
     async with run_with_client(args) as client:
-        peer = await _peer(client, args.chat)
+        peer = await _peer(client, args.chat, exact=False)
         kind = _require_group(peer)
         if kind == "channel":
             res = await client(
@@ -351,7 +351,7 @@ async def _forum_check(client, peer):
 
 async def cmd_topics(args) -> None:
     async with run_with_client(args) as client:
-        peer = await _peer(client, args.chat)
+        peer = await _peer(client, args.chat, exact=False)
         await _require_channel(peer)
         await _forum_check(client, peer)
         res = await client(
@@ -405,7 +405,7 @@ async def cmd_topic_create(args) -> None:
 
 async def cmd_admin_log(args) -> None:
     async with run_with_client(args) as client:
-        peer = await _require_channel(await _peer(client, args.chat))
+        peer = await _require_channel(await _peer(client, args.chat, exact=False))
         res = await client(
             functions.channels.GetAdminLogRequest(
                 peer,
@@ -461,7 +461,7 @@ _DEFAULT_ALLOWED = {r: not r.startswith(("change_", "pin_", "manage_")) for r in
 
 async def cmd_members(args) -> None:
     async with run_with_client(args) as client:
-        peer = await _peer(client, args.chat)
+        peer = await _peer(client, args.chat, exact=False)
         kind = _require_group(peer)
         rows: list = []
         users: dict = {}
@@ -502,20 +502,20 @@ async def cmd_members(args) -> None:
 
 
 async def cmd_chat_permissions(args) -> None:
+    overrides = {
+        right: value
+        for right in _PERMISSION_RIGHTS
+        if (value := getattr(args, right, None)) is not None
+    }
     async with run_with_client(args) as client:
-        peer = await _peer(client, args.chat)
+        peer = await _peer(client, args.chat, exact=bool(overrides))
         ent = await client.get_entity(peer)
         cur = getattr(ent, "default_banned_rights", None)
         allowed = {
             r: (not getattr(cur, r, False)) if cur else _DEFAULT_ALLOWED[r]
             for r in _PERMISSION_RIGHTS
         }
-        overrides = {}
-        for r in _PERMISSION_RIGHTS:
-            v = getattr(args, r, None)
-            if v is not None:
-                overrides[r] = v
-                allowed[r] = v
+        allowed.update(overrides)
         if not overrides:
             banned = [r for r in _PERMISSION_RIGHTS if not allowed[r]]
             print("current default permissions:")

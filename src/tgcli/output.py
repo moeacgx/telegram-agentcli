@@ -17,6 +17,10 @@ class TgError(Exception):
         self.code = code
 
 
+class RetryableInputError(TgError):
+    """管理员可以在当前网页更正输入后继续。"""
+
+
 def json_pp(obj: Any) -> str:
     """Pretty-print JSON-ish data; fall back to a plain string."""
     try:

@@ -1,4 +1,4 @@
-"""tg — standalone Telegram command-line client (direct Telethon, no MCP)."""
+"""Telegram 命令行客户端。"""
 
 import argparse
 import asyncio
@@ -10,11 +10,13 @@ from . import (
     __version__,
     auth,
     chats,
+    config,
     contacts,
     dialogs,
     discovery,
     groups,
     listen,
+    management,
     media,
     messages,
     resolve,
@@ -24,25 +26,29 @@ from .output import TgError
 
 def build_parser() -> argparse.ArgumentParser:
     common = argparse.ArgumentParser(add_help=False)
-    common.add_argument("--account", default=None, help="account label (v1: default only)")
+    common.add_argument("--account", default=argparse.SUPPRESS, help="本次使用的账号名")
     common.add_argument(
         "--json", action="store_true", help="print raw tool output without line formatting"
     )
 
     p = argparse.ArgumentParser(
         prog="tg",
-        description="Standalone Telegram command-line client (direct Telethon connection, no MCP).",
+        description="telegram-agentcli · Telegram 命令行客户端",
         epilog='Tip: messages starting with "-" need "--", e.g. tg send me -- -hello',
     )
     p.add_argument("--version", action="version", version=f"tg {__version__}")
+    p.add_argument("--account", help="本次使用的账号名，省略时使用已选的默认账号")
     sub = p.add_subparsers(dest="cmd", required=True)
 
     # auth (no --account/--json needed, but harmless to keep consistent)
     sp = sub.add_parser("login", parents=[common], help="Log in (default: QR code)")
-    sp.add_argument(
+    sp.add_argument("--replace-account", action="store_true", help="确认允许替换该标签绑定的身份")
+    methods = sp.add_mutually_exclusive_group()
+    methods.add_argument("--web", action="store_true", help="生成五分钟有效的管理员登录链接")
+    methods.add_argument(
         "--qr", action="store_true", default=False, help="QR login (this is the default)"
     )
-    sp.add_argument(
+    methods.add_argument(
         "--phone",
         nargs="?",
         const="",
@@ -50,6 +56,16 @@ def build_parser() -> argparse.ArgumentParser:
         help="phone login instead of QR; optionally pass the number",
     )
     sp.set_defaults(func=auth.cmd_login)
+    status = sub.add_parser("task-status", parents=[common], help="查询临时网页操作结果")
+    status.add_argument("task_id")
+    status.set_defaults(func=auth.cmd_task_status)
+    cancel = sub.add_parser("task-cancel", parents=[common], help="取消等待中的网页任务")
+    cancel.add_argument("task_id")
+    cancel.set_defaults(func=auth.cmd_cancel_task)
+    switch = sub.add_parser("use", help="核对账号并保存为默认账号")
+    switch.add_argument("label")
+    switch.add_argument("--json", action="store_true")
+    switch.set_defaults(func=auth.cmd_use)
     sp2 = sub.add_parser("logout", parents=[common], help="Log out and remove the session")
     sp2.set_defaults(func=auth.cmd_logout)
 
@@ -60,12 +76,21 @@ def build_parser() -> argparse.ArgumentParser:
         mod.setup(sub, common)
 
     resolve.setup_alias(sub, common)
+    management.setup(sub, common)
     return p
 
 
 def main(argv=None) -> int:
     args = build_parser().parse_args(argv)
     try:
+        if args.cmd not in {"accounts", "use", "task-status", "task-cancel"}:
+            if args.cmd == "login" and args.replace_account and args.account is None:
+                raise TgError("替换身份时请用 --account 指明要替换的账号标签。")
+            if args.cmd == "chats" and args.account and "," in args.account:
+                return asyncio.run(chats.cmd_chats(args))
+            args.account = config.select_account(args.account)
+            if not getattr(args, "json", False) and not getattr(args, "web", False):
+                print(f"账号　{args.account}", file=sys.stderr)
         asyncio.run(args.func(args))
         return 0
     except TgError as e:
@@ -78,14 +103,13 @@ def main(argv=None) -> int:
             "tg: session is in use by another connection (AuthKeyDuplicatedError)", file=sys.stderr
         )
         print(
-            "hint: this CLI and the MCP daemon must use separate sessions; "
-            "run `tg logout` then `tg login --qr` to get a fresh one",
+            f"请为当前账号重新登录，执行 tg --account {args.account} login --qr",
             file=sys.stderr,
         )
         return 2
     except (errors.UnauthorizedError, errors.AuthKeyInvalidError):
         print("tg: session is no longer valid", file=sys.stderr)
-        print("hint: log in again with: tg login --qr", file=sys.stderr)
+        print(f"请重新登录，执行 tg --account {args.account} login --qr", file=sys.stderr)
         return 2
     except errors.SessionPasswordNeededError:
         print("tg: two-step verification password required", file=sys.stderr)

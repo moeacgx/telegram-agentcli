@@ -1,0 +1,222 @@
+const get = id => document.getElementById(id);
+const form = document.querySelector('form');
+const input = get('value');
+const back = document.querySelector('[data-action="back"]');
+const cancel = document.querySelector('[data-action="cancel"]');
+const ticket = location.hash.slice(1);
+const TERMINAL = ['completed', 'cancelled', 'failed', 'unknown', 'expired'];
+const STORAGE = 'tg-web:';
+let session = '';
+let taskId = '';
+let busy = false;
+let activeAction = '';
+let queued = '';
+let poll;
+let deadline = 0;
+let timer = null;
+let currentStep = '';
+
+const steps = {
+  choose: ['登录 Telegram', '选择一种方式，在这台设备上登录账号。'],
+  qr: ['扫码登录', '在手机 Telegram 的「设置 → 设备」中选择连接桌面设备。二维码过期后会自动刷新。'],
+  phone: ['手机号登录', '请输入带国际区号的手机号，例如 +65 12345678。', '手机号码', 'tel', '获取验证码'],
+  code: ['输入登录验证码', '请按 Telegram 提示查收验证码。', '验证码', 'text', '验证并登录'],
+  secret: ['完成两步验证', '此账号已开启 Telegram 两步验证。', '两步验证密码', 'password', '完成登录'],
+  transfer: ['确认转让所有权', '', '两步验证密码', 'password', '确认转让并提交'],
+  completed: ['操作成功'], cancelled: ['操作已取消'], failed: ['操作未完成'],
+  unknown: ['请核对操作结果'], expired: ['链接已失效']
+};
+
+function storedTask() {
+  try {
+    const id = sessionStorage.getItem(STORAGE + 'current');
+    if (!id) return null;
+    const saved = JSON.parse(sessionStorage.getItem(STORAGE + id) || 'null');
+    if (!saved || saved.task_id !== id || typeof saved.session !== 'string' || !saved.session) return null;
+    return saved;
+  } catch {
+    return null;
+  }
+}
+
+function saveTask(id, token) {
+  try {
+    const previous = sessionStorage.getItem(STORAGE + 'current');
+    if (previous && previous !== id) sessionStorage.removeItem(STORAGE + previous);
+    sessionStorage.setItem(STORAGE + id, JSON.stringify({task_id: id, session: token}));
+    sessionStorage.setItem(STORAGE + 'current', id);
+  } catch {}
+}
+
+function clearTask() {
+  try {
+    const id = sessionStorage.getItem(STORAGE + 'current');
+    if (id) sessionStorage.removeItem(STORAGE + id);
+    if (taskId) sessionStorage.removeItem(STORAGE + taskId);
+    sessionStorage.removeItem(STORAGE + 'current');
+  } catch {}
+  session = '';
+  taskId = '';
+}
+
+function queuePoll(delay) {
+  clearTimeout(poll);
+  if (busy || !session || !currentStep || TERMINAL.includes(currentStep)) return;
+  poll = setTimeout(() => send('poll'), delay);
+}
+
+function render(data) {
+  const {step, target} = data;
+  const [title, hint, label, type, submit] = steps[step];
+  const changed = step !== currentStep;
+  currentStep = step;
+
+  get('title').textContent = title;
+  get('hint').textContent = data.message === title + '。' ? '' : data.message || hint || '';
+  if (step === 'transfer') {
+    const handle = target.username ? ' @' + target.username : '';
+    get('hint').textContent = '会话　' + target.title + '（' + target.chat_id + '）\n接收人　' +
+      target.name + handle + '（' + target.user_id + '）\n转让成功后，当前账号将失去所有者权限。';
+    document.querySelector('aside').textContent = '请核对会话和接收人的数字 ID，再确认转让。';
+  }
+  if (data.error) get('error').textContent = data.error;
+  else if (changed || TERMINAL.includes(step)) get('error').textContent = '';
+  get('choices').hidden = step !== 'choose';
+  get('qr').hidden = step !== 'qr';
+  if (data.image) {
+    if (get('qr').getAttribute('src') !== data.image) get('qr').src = data.image;
+  } else {
+    get('qr').removeAttribute('src');
+  }
+  form.hidden = !label;
+  if (changed) input.value = '';
+  if (label) {
+    get('label').textContent = label;
+    input.type = type;
+    input.inputMode = step === 'code' ? 'numeric' : type === 'tel' ? 'tel' : 'text';
+    input.autocomplete = step === 'code' ? 'one-time-code' : 'off';
+    get('submit').textContent = submit;
+    if (changed || data.error) input.focus();
+  }
+  back.hidden = !['phone', 'code', 'qr'].includes(step);
+  cancel.hidden = TERMINAL.includes(step);
+  if (TERMINAL.includes(step)) {
+    clearTimeout(poll);
+    clearInterval(timer);
+    timer = null;
+    deadline = 0;
+    get('timer').textContent = '';
+    // 断线后保留当前标签页的凭据，刷新时仅查询原任务。
+    if (step !== 'unknown') clearTask();
+    return;
+  }
+  if (typeof data.remaining === 'number') deadline = Date.now() + data.remaining * 1000;
+  if (!timer) timer = setInterval(countdown, 1000);
+}
+
+function countdown() {
+  if (!timer || !deadline) return;
+  const remaining = Math.ceil((deadline - Date.now()) / 1000);
+  if (remaining <= 0) {
+    // 是否过期以服务端为准，避免提交尚未返回时误判。
+    get('timer').textContent = '0:00';
+    return;
+  }
+  get('timer').textContent = '剩余 ' + Math.floor(remaining / 60) + ':' + String(remaining % 60).padStart(2, '0');
+}
+
+async function send(action) {
+  if (busy) {
+    // 轮询期间用户触发提交等操作时排队，提交进行中不接受新的操作。
+    if (action !== 'poll' && action !== 'open' && activeAction === 'poll') queued = action;
+    return;
+  }
+  busy = true;
+  activeAction = action;
+  clearTimeout(poll);
+  const value = action === 'submit' ? input.value : '';
+  if (action === 'submit') input.value = '';
+  if (action !== 'poll') {
+    document.querySelectorAll('button').forEach(button => { button.disabled = true; });
+  }
+  try {
+    const token = action === 'open' ? ticket : session;
+    if (!token) {
+      clearTask();
+      render({
+        step: 'expired',
+        message: action === 'open' ? '请从 Agent 或终端提供的完整链接打开。' : '当前标签页的会话已失效，请回到原会话查看任务进度。'
+      });
+      return;
+    }
+    const response = await fetch('/action', {
+      method: 'POST', cache: 'no-store', redirect: 'error',
+      headers: {'Content-Type': 'application/json', Authorization: 'Bearer ' + token},
+      body: JSON.stringify({action, value})
+    });
+    if (response.status === 409) {
+      get('error').textContent = '正在提交，请稍候，不要重复操作。';
+      return;
+    }
+    if (response.status >= 500) {
+      render({step: 'unknown', message: '网页服务异常，请回到原会话查询任务结果。'});
+      return;
+    }
+    if (!response.ok) {
+      clearTask();
+      history.replaceState(null, '', '/');
+      render({
+        step: 'expired',
+        message: action === 'open' ? '链接已使用或过期，请回到原会话查看进度。' : '页面会话已失效或任务已结束，请回到原会话查看进度。'
+      });
+      return;
+    }
+    const data = await response.json();
+    if (data.session) {
+      session = data.session;
+      taskId = data.task_id;
+      saveTask(taskId, session);
+      history.replaceState(null, '', '/');
+    } else if (data.task_id) {
+      taskId = data.task_id;
+    }
+    if (data.account) get('account').textContent = '管理员验证 · ' + data.account;
+    render(data);
+  } catch {
+    render({step: 'unknown', message: '网页连接已断开，请先回到原会话查询任务结果。'});
+  } finally {
+    busy = false;
+    activeAction = '';
+    document.querySelectorAll('button').forEach(button => { button.disabled = false; });
+    if (queued && !TERMINAL.includes(currentStep)) {
+      const next = queued;
+      queued = '';
+      send(next);
+    } else {
+      queued = '';
+      countdown();
+      queuePoll(currentStep === 'qr' ? 1000 : 1500);
+    }
+  }
+}
+
+for (const button of document.querySelectorAll('[data-action]')) {
+  button.onclick = () => send(button.dataset.action);
+}
+form.onsubmit = event => {
+  event.preventDefault();
+  send('submit');
+};
+if (ticket) {
+  send('open');
+} else {
+  const saved = storedTask();
+  if (saved) {
+    session = saved.session;
+    taskId = saved.task_id;
+    get('title').textContent = '正在恢复当前步骤…';
+    send('poll');
+  } else {
+    render({step: 'expired', message: '请从 Agent 或终端提供的完整链接打开。'});
+  }
+}

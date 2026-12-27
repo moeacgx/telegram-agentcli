@@ -61,7 +61,7 @@ def _load_contacts_file(path: str) -> list[dict]:
 async def cmd_contact_add(args) -> None:
     first, _, last = args.name.partition(" ")
     async with run_with_client(args) as client:
-        entity = await resolve_chat(client, args.user)
+        entity = await resolve_chat(client, args.user, exact=True)
         res = await client(
             functions.contacts.AddContactRequest(
                 id=entity,
@@ -90,7 +90,7 @@ async def _resolve_contact_refs(client, users: list[str]) -> list:
                 raise TgError(f"no contact with phone {spec}")
             refs.append(u)
         else:
-            refs.append(await resolve_chat(client, spec))
+            refs.append(await resolve_chat(client, spec, exact=True))
     return refs
 
 

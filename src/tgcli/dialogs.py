@@ -15,8 +15,8 @@ from .resolve import resolve_chat
 _MUTE_FOREVER = 2**31 - 1
 
 
-async def _input_peer(client, chat):
-    return await client.get_input_entity(await resolve_chat(client, chat))
+async def _input_peer(client, chat, *, exact=True):
+    return await client.get_input_entity(await resolve_chat(client, chat, exact=exact))
 
 
 async def cmd_archive(args) -> None:
@@ -29,7 +29,7 @@ async def cmd_unarchive(args) -> None:
 
 async def _set_folder(args, folder: int, done: str) -> None:
     async with run_with_client(args) as client:
-        entity = await resolve_chat(client, args.chat)
+        entity = await resolve_chat(client, args.chat, exact=True)
         await client.edit_folder(entity, folder=folder)
         print(done)
 
@@ -50,7 +50,7 @@ async def cmd_unmute(args) -> None:
 
 async def _update_notify(args, mute_until: int, done: str) -> None:
     async with run_with_client(args) as client:
-        entity = await resolve_chat(client, args.chat)
+        entity = await resolve_chat(client, args.chat, exact=True)
         await client(
             functions.account.UpdateNotifySettingsRequest(
                 peer=entity,
@@ -76,7 +76,7 @@ async def cmd_chat_title(args) -> None:
 
 async def cmd_chat_about(args) -> None:
     async with run_with_client(args) as client:
-        entity = await resolve_chat(client, args.chat)
+        entity = await resolve_chat(client, args.chat, exact=True)
         await client(functions.messages.EditChatAboutRequest(peer=entity, about=args.text))
         print("Chat description updated")
 
@@ -100,7 +100,7 @@ async def cmd_chat_photo(args) -> None:
 
 async def cmd_invite_link(args) -> None:
     async with run_with_client(args) as client:
-        entity = await resolve_chat(client, args.chat)
+        entity = await resolve_chat(client, args.chat, exact=True)
         res = await client(functions.messages.ExportChatInviteRequest(peer=entity))
         link = getattr(res, "link", None)
         if not link:
@@ -132,7 +132,7 @@ async def cmd_join(args) -> None:
 
 async def cmd_clear_history(args) -> None:
     async with run_with_client(args) as client:
-        peer = await client.get_input_entity(await resolve_chat(client, args.chat))
+        peer = await client.get_input_entity(await resolve_chat(client, args.chat, exact=True))
         if isinstance(peer, types.InputPeerChannel):
             # supergroups/channels reject messages.DeleteHistoryRequest
             await client(
@@ -179,7 +179,7 @@ async def cmd_status(args) -> None:
 
 async def cmd_common_chats(args) -> None:
     async with run_with_client(args) as client:
-        peer = await _input_peer(client, args.user)
+        peer = await _input_peer(client, args.user, exact=False)
         if isinstance(peer, types.InputPeerSelf):
             raise TgError("cannot list common chats with yourself")
         if not isinstance(peer, types.InputPeerUser):
@@ -209,9 +209,13 @@ def _filter_title(f) -> str:
     return getattr(t, "text", None) or str(t or "?")
 
 
-async def _get_filters(client) -> list:
+async def _get_filters(client, *, include_shared: bool = False) -> list:
     res = await client(functions.messages.GetDialogFiltersRequest())
-    return [f for f in (getattr(res, "filters", None) or []) if isinstance(f, types.DialogFilter)]
+    folders = getattr(res, "filters", None) or []
+    allowed = (
+        (types.DialogFilter, types.DialogFilterChatlist) if include_shared else types.DialogFilter
+    )
+    return [f for f in folders if isinstance(f, allowed)]
 
 
 async def _find_filter(client, spec: str):
@@ -223,7 +227,7 @@ async def _find_filter(client, spec: str):
 
 async def cmd_folders(args) -> None:
     async with run_with_client(args) as client:
-        filters = await _get_filters(client)
+        filters = await _get_filters(client, include_shared=True)
         if args.json:
             print(json_pp([f.to_dict() for f in filters]))
             return
