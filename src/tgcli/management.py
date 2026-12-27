@@ -5,7 +5,8 @@ import re
 import sys
 from contextlib import suppress
 
-from telethon import errors, functions, password as pwd_mod, types, utils
+from telethon import errors, functions, types, utils
+from telethon import password as pwd_mod
 
 from .client import run_with_client
 from .output import RetryableInputError, TgError, json_pp
@@ -54,7 +55,9 @@ async def _upgrade_basic_chat(client, entity):
     for chat in result.chats:
         if isinstance(chat, types.Chat) and chat.id == entity.id and chat.migrated_to:
             return await client.get_entity(chat.migrated_to)
-    raise TgError(f"群组已升级，请用 tg --account {client.tg_account} chats 核对新的超级群 ID 后再设置用户名。")
+    raise TgError(
+        f"群组已升级，请用 tg --account {client.tg_account} chats 核对新 ID 后再设置用户名。"
+    )
 
 
 def _editable_username(channel):
@@ -94,7 +97,7 @@ async def set_username(client, chat: str, username: str) -> dict:
             raise
         raise TgError(
             f"群组已升级，新 ID 为 {chat_id}。公开用户名设置结果待核实（{type(exc).__name__}）。",
-            f"请核对新群状态，再用 tg --account {client.tg_account} set-username {chat_id} {name} 重试。",
+            f"核对后用 tg --account {client.tg_account} set-username {chat_id} {name} 重试。",
         ) from exc
     return {
         **_chat_info(fresh),
@@ -135,7 +138,8 @@ async def set_private(client, chat: str) -> dict:
             raise TgError(
                 f"会话 {chat_id} 设为私密时失败（{type(exc).__name__}），"
                 f"回读状态也失败（{type(read_exc).__name__}），当前状态未知。",
-                f"请用 tg --account {client.tg_account} set-private {chat_id} 按数字 ID 重试，或先 tg --account {client.tg_account} chats 核对状态。",
+                f"请用 tg --account {client.tg_account} chats 核对状态，"
+                f"再用 tg --account {client.tg_account} set-private {chat_id} 重试。",
             ) from exc
     remaining = _public_usernames(fresh)
     if not remaining:
@@ -270,10 +274,7 @@ def _print_transfer_preview(preview: dict) -> None:
     print(f"  Chat:   {preview['title']} ({preview['chat_id']}, {preview['chat_type']})")
     print(f"  Target: {target}")
     print(f"  Role:   {preview['target_role']}")
-    print(
-        "Re-run with --confirm to transfer ownership "
-        "(Telegram 2FA password required)."
-    )
+    print("Re-run with --confirm to transfer ownership (Telegram 2FA password required).")
 
 
 async def cmd_transfer_owner(args) -> None:

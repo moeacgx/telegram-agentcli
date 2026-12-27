@@ -53,7 +53,9 @@ class WebFlow:
 
     async def save_login(self):
         user = await self.client.get_me()
-        config.save_login(self.account, StringSession.save(self.client.session), user, self.snapshot)
+        config.save_login(
+            self.account, StringSession.save(self.client.session), user, self.snapshot
+        )
         self.finish("completed", f"账号 {self.account} 已登录，Telegram ID {user.id}。")
 
     async def scan(self, qr):
@@ -81,7 +83,9 @@ class WebFlow:
         from .management import prepare_transfer
 
         await self.connect()
-        info, self.source, self.recipient = await prepare_transfer(self.client, self.chat, self.user)
+        info, self.source, self.recipient = await prepare_transfer(
+            self.client, self.chat, self.user
+        )
         self.view = {"step": "transfer", "target": info}
 
     async def apply(self, action: str, value: str):

@@ -27,7 +27,7 @@ _DEFAULT_API_HASH = "eb06d4abfb49dc3eeb1aeb98ae0f581e"
 def _settings():
     # 兼容旧源码安装的配置。禁止自动加载调用方项目的 .env。
     values = {}
-    if not _override and PROJECT_ROOT / "src" / "tgcli" == Path(__file__).resolve().parent:
+    if not _override and Path(__file__).resolve().parent == PROJECT_ROOT / "src" / "tgcli":
         values.update(dotenv_values(PROJECT_ROOT / ".env"))
     values.update(dotenv_values(ENV_FILE))
     return values
@@ -73,7 +73,9 @@ def build_proxy() -> tuple | None:
     if not (ptype or host or port):
         return None
     if not (ptype and host and port):
-        raise TgError("请同时设置 TELEGRAM_PROXY_TYPE、TELEGRAM_PROXY_HOST 和 TELEGRAM_PROXY_PORT。", code=2)
+        raise TgError(
+            "请同时设置 TELEGRAM_PROXY_TYPE、TELEGRAM_PROXY_HOST 和 TELEGRAM_PROXY_PORT。", code=2
+        )
     user = os.environ.get("TELEGRAM_PROXY_USERNAME", "").strip()
     pw = os.environ.get("TELEGRAM_PROXY_PASSWORD", "").strip()
     rdns_raw = os.environ.get("TELEGRAM_PROXY_RDNS", "true").strip().lower()
@@ -134,14 +136,17 @@ def account_lock(account: str):
 
 def write_atomic(path: Path, text: str) -> None:
     path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
-    stream = tempfile.NamedTemporaryFile(mode="w", encoding="utf-8", dir=path.parent, delete=False)
-    temp = Path(stream.name)
+    temp = None
     try:
-        with stream:
+        with tempfile.NamedTemporaryFile(
+            mode="w", encoding="utf-8", dir=path.parent, delete=False
+        ) as stream:
+            temp = Path(stream.name)
             stream.write(text)
         temp.replace(path)
     finally:
-        temp.unlink(missing_ok=True)
+        if temp is not None:
+            temp.unlink(missing_ok=True)
 
 
 def _record(account: str, settings=None) -> dict:
@@ -233,7 +238,7 @@ def list_accounts() -> dict:
     labels = {"default"}
     for key in set(settings) | set(os.environ):
         if key.startswith(_PREFIX + "_"):
-            label = key[len(_PREFIX) + 1:]
+            label = key[len(_PREFIX) + 1 :]
             if re.fullmatch(r"\w[\w-]{0,63}", label):
                 labels.add(normalize_account(label))
     for path in (STATE_DIR / "accounts").glob("account-*.json"):

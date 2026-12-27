@@ -65,7 +65,9 @@ def _spawn(data):
     return result
 
 
-async def launch(account=None, chat=None, user=None, *, session=None, replace_account=False) -> dict:
+async def launch(
+    account=None, chat=None, user=None, *, session=None, replace_account=False
+) -> dict:
     account = config.select_account(account)
     config.require_credentials()
     snapshot = None
@@ -76,7 +78,13 @@ async def launch(account=None, chat=None, user=None, *, session=None, replace_ac
     else:
         snapshot = await prepare_login(account, replace_account)
     # 通过匿名管道固定发起转让时的账号会话，不受后续默认账号切换或重新登录影响。
-    params = {"account": account, "chat": chat, "user": user, "session": session, "snapshot": snapshot}
+    params = {
+        "account": account,
+        "chat": chat,
+        "user": user,
+        "session": session,
+        "snapshot": snapshot,
+    }
     return await asyncio.to_thread(_spawn, params)
 
 
@@ -99,7 +107,10 @@ def _read_task(task_id: str) -> dict:
         result.update(status="expired", message="链接已过期。")
     elif result["status"] == "processing" and now - updated > HEARTBEAT_TIMEOUT:
         # 只报告本次观察结果，保留原文件以便迟到的提交结果正常写入。
-        result.update(status="unknown", message="网页任务失去响应，提交结果未知，请核对 Telegram 实际状态，避免重复提交。")
+        result.update(
+            status="unknown",
+            message="网页任务失去响应，提交结果未知，请核对 Telegram 实际状态，避免重复提交。",
+        )
     return result
 
 
@@ -179,7 +190,9 @@ class AdminPage:
         }
         if name not in content_type:
             return Response(status_code=404)
-        return Response((ASSETS / name).read_bytes(), media_type=content_type[name], headers=HEADERS)
+        return Response(
+            (ASSETS / name).read_bytes(), media_type=content_type[name], headers=HEADERS
+        )
 
     async def action(self, request):
         if request.headers.get("origin") != self.origin:
@@ -292,10 +305,7 @@ async def serve(params):
         port = 0
     STATUS_DIR.mkdir(parents=True, exist_ok=True, mode=0o700)
     for path in STATUS_DIR.iterdir():
-        if (
-            re.fullmatch(r"[0-9a-f]{32}(\.cancel|\.tmp)?", path.name)
-            and path.is_file()
-        ):
+        if re.fullmatch(r"[0-9a-f]{32}(\.cancel|\.tmp)?", path.name) and path.is_file():
             with suppress(FileNotFoundError):
                 if time.time() - path.stat().st_mtime > 86400:
                     path.unlink(missing_ok=True)
@@ -353,7 +363,9 @@ async def serve(params):
                 if flow.finished.is_set():
                     page.record(flow.view.get("step", "failed"), flow.view.get("message", ""))
                 else:
-                    page.record("unknown", "网页任务异常结束，提交结果未知，请核对 Telegram 的实际状态。")
+                    page.record(
+                        "unknown", "网页任务异常结束，提交结果未知，请核对 Telegram 的实际状态。"
+                    )
             await flow.close()
             # 给扫码页一次轮询机会，完成后只允许该浏览器读取最终结果。
             await asyncio.sleep(3)

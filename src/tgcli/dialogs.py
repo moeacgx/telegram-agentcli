@@ -213,7 +213,7 @@ async def _get_filters(client, *, include_shared: bool = False) -> list:
     res = await client(functions.messages.GetDialogFiltersRequest())
     folders = getattr(res, "filters", None) or []
     allowed = (
-        (types.DialogFilter, types.DialogFilterChatlist) if include_shared else (types.DialogFilter,)
+        (types.DialogFilter, types.DialogFilterChatlist) if include_shared else types.DialogFilter
     )
     return [f for f in folders if isinstance(f, allowed)]
 

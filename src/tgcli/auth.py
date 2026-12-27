@@ -48,7 +48,12 @@ async def prepare_login(account: str, replace_account: bool) -> dict:
         try:
             async with run_with_client(None, account=account, session=legacy) as client:
                 me = await client.get_me()
-        except (ValueError, errors.UnauthorizedError, errors.AuthKeyInvalidError, errors.AuthKeyDuplicatedError):
+        except (
+            ValueError,
+            errors.UnauthorizedError,
+            errors.AuthKeyInvalidError,
+            errors.AuthKeyDuplicatedError,
+        ):
             me = None
         if me:
             snapshot["user_id"] = me.id
@@ -163,7 +168,7 @@ async def cmd_accounts(args) -> None:
         if "error" in row:
             print(f"{row['account']}\t异常　{row['error']}")
             continue
-        username = '@' + row['username'] if row['username'] else ''
+        username = "@" + row["username"] if row["username"] else ""
         print(f"{row['account']}\t{row['user_id'] or ''}\t{username}")
 
 

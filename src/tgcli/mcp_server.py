@@ -32,7 +32,8 @@ _INSTRUCTIONS = (
     "账号记录含 error 时单独报告，其他已确认的账号可继续。无法唯一确认时询问用户。"
     "只有用户明确同意替换身份时才同时指定 account 和 replace_account=true。"
     "权限由 TG_MCP_SCOPES / --scopes 控制"
-    "（read、write、admin、login，默认 read）。写入、登录和切换需唯一 request_id，取消使用 task_id。"
+    "（read、write、admin、login，默认 read）。"
+    "写入、登录和切换需唯一 request_id，取消使用 task_id。"
     "收到 pending 时，立即向发起操作的管理员展示完整 url，保留井号及其后内容，"
     "用 telegram_task_status 查询 task_id，processing 时继续等待，只有 completed 表示成功。"
     "遇到 unknown 时用原 task_id 复查并核对 Telegram 实际状态，避免重复提交。"
@@ -320,9 +321,7 @@ async def telegram_send(
     async def _do(label, session) -> dict[str, Any]:
         async with run_with_client(None, account=label, session=session) as client:
             entity = await resolve_chat(client, chat, exact=True)
-            msg = await client.send_message(
-                entity, text, reply_to=reply_to, parse_mode=parse_mode
-            )
+            msg = await client.send_message(entity, text, reply_to=reply_to, parse_mode=parse_mode)
             return {"ok": True, "chat": chat, "message_id": msg.id, "request_id": rid}
 
     params = {"chat": chat, "text": text, "reply_to": reply_to, "parse_mode": parse_mode}
@@ -360,13 +359,11 @@ async def telegram_admins(chat: str, account: str | None = None) -> dict[str, An
                         rank = getattr(participant, "rank", None) or "admin"
                     rows.append(_admin_row(uid, rank, users))
             elif isinstance(peer, types.InputPeerChat):
-                res = await client(
-                    functions.messages.GetFullChatRequest(chat_id=peer.chat_id)
-                )
+                res = await client(functions.messages.GetFullChatRequest(chat_id=peer.chat_id))
                 users = {user.id: user for user in getattr(res, "users", []) or []}
-                participants = getattr(
-                    getattr(res.full_chat, "participants", None), "participants", []
-                ) or []
+                participants = (
+                    getattr(getattr(res.full_chat, "participants", None), "participants", []) or []
+                )
                 for participant in participants:
                     if isinstance(participant, types.ChatParticipantCreator):
                         rows.append(_admin_row(participant.user_id, "creator", users))
@@ -395,9 +392,7 @@ async def telegram_set_username(
             return await management.set_username(client, chat, username)
 
     params = {"chat": chat, "username": username}
-    return await _idempotent(
-        account, rid, "telegram_set_username", params, _do
-    )
+    return await _idempotent(account, rid, "telegram_set_username", params, _do)
 
 
 @mcp.tool()
@@ -415,9 +410,7 @@ async def telegram_set_private(
         async with run_with_client(None, account=label, session=session) as client:
             return await management.set_private(client, chat)
 
-    return await _idempotent(
-        account, rid, "telegram_set_private", {"chat": chat}, _do
-    )
+    return await _idempotent(account, rid, "telegram_set_private", {"chat": chat}, _do)
 
 
 @mcp.tool()
@@ -608,9 +601,7 @@ def main() -> int:
         prog="tg-mcp",
         description="Telegram MCP 服务端（默认 stdio；streamable-http 仅监听 127.0.0.1）。",
     )
-    parser.add_argument(
-        "--transport", choices=("stdio", "streamable-http"), default="stdio"
-    )
+    parser.add_argument("--transport", choices=("stdio", "streamable-http"), default="stdio")
     parser.add_argument("--port", type=_port_arg, default=8765)
     parser.add_argument(
         "--scopes",

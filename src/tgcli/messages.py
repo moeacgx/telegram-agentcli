@@ -259,7 +259,10 @@ async def cmd_buttons(args) -> None:
                 cells.append(f"[{idx}] {b.text} ({kind})")
                 idx += 1
             print("  ".join(cells))
-        print(f"点击按钮请用 tg --account {args.account} press {msg.chat_id} {args.msg_id} <index|text>")
+        print(
+            f"点击按钮请用 tg --account {args.account} "
+            f"press {msg.chat_id} {args.msg_id} <index|text>"
+        )
         print("an exact button text wins over an index (e.g. press ... 1 hits button '1');")
         print("use --by-index to force an index, or --by-text to force a label")
 

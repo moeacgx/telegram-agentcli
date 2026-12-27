@@ -30,7 +30,9 @@ def _load_aliases(account: str) -> dict:
 
 
 def _save_aliases(account: str, aliases: dict) -> None:
-    config.write_atomic(_alias_file(account), json.dumps(aliases, ensure_ascii=False, indent=2) + "\n")
+    config.write_atomic(
+        _alias_file(account), json.dumps(aliases, ensure_ascii=False, indent=2) + "\n"
+    )
 
 
 def _direct_reference(value: str) -> bool:
@@ -60,8 +62,11 @@ async def resolve_chat(client, spec: str, *, exact: bool = False):
         seen: list[str] = []
         while s in aliases and not _direct_reference(s):
             if s in seen:
-                chain = " → ".join([*seen[seen.index(s):], s])
-                raise TgError(f"别名存在循环引用：{chain}，请用 tg --account {client.tg_account} alias list 核对。")
+                chain = " → ".join([*seen[seen.index(s) :], s])
+                raise TgError(
+                    f"别名存在循环引用：{chain}，"
+                    f"请用 tg --account {client.tg_account} alias list 核对。"
+                )
             seen.append(s)
             target = aliases[s]
             if target == s:
@@ -93,12 +98,8 @@ async def resolve_chat(client, spec: str, *, exact: bool = False):
             return next(iter(matched.values())).input_entity
         if len(matched) > 1:
             ids = ", ".join(str(i) for i in list(matched)[:5])
-            raise TgError(
-                f"'{spec}' 精确匹配到多个会话 [{ids}]；请用 @用户名 或数字 ID。"
-            )
-        raise TgError(
-            f"'{spec}' 没有精确匹配的会话；请用 @用户名 或数字 ID。"
-        )
+            raise TgError(f"'{spec}' 精确匹配到多个会话 [{ids}]；请用 @用户名 或数字 ID。")
+        raise TgError(f"'{spec}' 没有精确匹配的会话；请用 @用户名 或数字 ID。")
     dialogs = await client.get_dialogs(limit=200)
     hits = [d for d in dialogs if s.lower() in (d.name or "").lower()]
     if not hits:

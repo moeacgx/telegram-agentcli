@@ -503,7 +503,8 @@ async def cmd_members(args) -> None:
 
 async def cmd_chat_permissions(args) -> None:
     overrides = {
-        right: value for right in _PERMISSION_RIGHTS
+        right: value
+        for right in _PERMISSION_RIGHTS
         if (value := getattr(args, right, None)) is not None
     }
     async with run_with_client(args) as client:
