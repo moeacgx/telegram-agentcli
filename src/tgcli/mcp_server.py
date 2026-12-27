@@ -1,0 +1,641 @@
+"""Telegram MCP 服务端：白名单工具、进程内幂等去重、stdio / streamable-http。"""
+
+import argparse
+import asyncio
+import contextlib
+import hashlib
+import json
+import os
+import secrets
+import sys
+from collections.abc import Awaitable, Callable, Iterator
+from typing import Any
+
+from mcp.server.fastmcp import FastMCP
+from telethon import functions, types
+
+from . import auth, config
+from .chats import account_chats, query_accounts
+from .client import run_with_client
+from .output import TgError
+from .resolve import resolve_chat
+
+_ALL_SCOPES = ("read", "write", "admin", "login")
+_MAX_REQUESTS = 1024
+_REQUESTS: dict[tuple[str, str, str], tuple[str, asyncio.Future]] = {}
+_IMPLICIT_REQUESTS: dict[str, tuple[str, str, str]] = {}
+_ACTIVE_SCOPES: frozenset[str] = frozenset({"read"})
+
+_INSTRUCTIONS = (
+    "用户点名时用 telegram_accounts 核对并显式传 account，仅本次生效。"
+    "明确要求切换默认账号时才用 telegram_use_account。不同账号可并行，逐个标明结果。"
+    "账号记录含 error 时单独报告，其他已确认的账号可继续。无法唯一确认时询问用户。"
+    "只有用户明确同意替换身份时才同时指定 account 和 replace_account=true。"
+    "权限由 TG_MCP_SCOPES / --scopes 控制"
+    "（read、write、admin、login，默认 read）。写入、登录和切换需唯一 request_id，取消使用 task_id。"
+    "收到 pending 时，立即向发起操作的管理员展示完整 url，保留井号及其后内容，"
+    "用 telegram_task_status 查询 task_id，processing 时继续等待，只有 completed 表示成功。"
+    "遇到 unknown 时用原 task_id 复查并核对 Telegram 实际状态，避免重复提交。"
+    "同一进程最多缓存 1024 个请求。重试时复用 request_id 和原参数，"
+    "省略账号的请求在缓存有效期内始终绑定首次选择的账号。"
+)
+
+mcp = FastMCP("telegram-agentcli", instructions=_INSTRUCTIONS)
+
+
+def _parse_scopes(raw: str | None) -> frozenset[str]:
+    if raw is None or not raw.strip():
+        return frozenset({"read"})
+    scopes = {part.strip().lower() for part in raw.split(",") if part.strip()}
+    unknown = scopes - set(_ALL_SCOPES)
+    if unknown:
+        raise ValueError(
+            f"未知 scope：{', '.join(sorted(unknown))}；可选：{', '.join(_ALL_SCOPES)}"
+        )
+    return frozenset(scopes or {"read"})
+
+
+def _require_scope(*needed: str) -> None:
+    if not _ACTIVE_SCOPES.intersection(needed):
+        raise PermissionError(f"权限不足：需要 scope {' 或 '.join(needed)}")
+
+
+def _public_error(exc: Exception, extra_secrets: tuple[str, ...] = ()) -> str:
+    if isinstance(exc, TgError):
+        message = f"{str(exc).rstrip('。')}。{exc.hint}" if exc.hint else str(exc)
+    elif isinstance(exc, (ValueError, RuntimeError)):
+        message = str(exc)
+    else:
+        message = f"操作失败（{type(exc).__name__}），请核对状态后再试。"
+    for value in extra_secrets:
+        if value:
+            message = message.replace(value, "***")
+    return message
+
+
+@contextlib.contextmanager
+def _guard() -> Iterator[None]:
+    try:
+        yield
+    except Exception as exc:
+        raise RuntimeError(_public_error(exc)) from None
+
+
+def _request_id(value: str) -> str:
+    if not isinstance(value, str):
+        raise ValueError("request_id 必须是非空字符串")
+    rid = value.strip()
+    if not rid:
+        raise ValueError("request_id 不能为空")
+    if len(rid) > 256:
+        raise ValueError("request_id 过长（最多 256 字符）")
+    return rid
+
+
+async def _idempotent(
+    account: str | None,
+    rid: str,
+    tool: str,
+    params: dict[str, Any],
+    call: Callable[[str, str | None], Awaitable[dict[str, Any]]],
+    *,
+    extra_secrets: tuple[str, ...] = (),
+) -> dict[str, Any]:
+    # 相同请求并发到达时，共享首次调用的结果。
+    raw = json.dumps([tool, params], sort_keys=True).encode()
+    fingerprint = hashlib.sha256(raw).hexdigest()
+    # 省略账号的重试直接查首次绑定，即使默认账号已切换或原会话已退出。
+    key = _IMPLICIT_REQUESTS.get(rid) if account is None else None
+    session = None
+    if key is None:
+        label = config.select_account(account)
+        if tool != "telegram_login":
+            session = config.load_session(label)
+        identity = hashlib.sha256(session.encode()).hexdigest() if session else "login"
+        key = (label, identity, rid)
+    if key in _REQUESTS:
+        previous, future = _REQUESTS[key]
+        if previous != fingerprint:
+            raise ValueError("request_id 已用于不同参数，请核对原操作。")
+        if account is None:
+            _IMPLICIT_REQUESTS[rid] = key
+        result, error = await asyncio.shield(future)
+        if error:
+            raise RuntimeError(error)
+        return result
+    if len(_REQUESTS) >= _MAX_REQUESTS:
+        oldest = next((key for key, (_, fut) in _REQUESTS.items() if fut.done()), None)
+        if oldest is None:
+            raise RuntimeError("正在处理的请求过多，请稍后再试。")
+        del _REQUESTS[oldest]
+        if _IMPLICIT_REQUESTS.get(oldest[2]) == oldest:
+            del _IMPLICIT_REQUESTS[oldest[2]]
+    future = asyncio.get_running_loop().create_future()
+    _REQUESTS[key] = (fingerprint, future)
+    if account is None:
+        _IMPLICIT_REQUESTS[rid] = key
+    try:
+        result = await call(key[0], session)
+        result["account"] = key[0]
+    except asyncio.CancelledError:
+        future.set_result((None, "请求中断，请先核对执行结果。"))
+        raise
+    except Exception as exc:
+        error = _public_error(exc, extra_secrets)
+        future.set_result((None, error))
+        raise RuntimeError(error) from None
+    future.set_result((result, None))
+    return result
+
+
+def _limit(value: int, maximum: int = 100) -> int:
+    if isinstance(value, bool) or not isinstance(value, int) or not 1 <= value <= maximum:
+        raise ValueError(f"limit 必须是 1 到 {maximum} 之间的整数")
+    return value
+
+
+def _required(value: str, label: str) -> str:
+    if not isinstance(value, str) or not value.strip():
+        raise ValueError(f"{label} 不能为空")
+    return value
+
+
+def _message_dict(msg: Any) -> dict[str, Any]:
+    date = getattr(msg, "date", None)
+    reply_to = getattr(msg, "reply_to", None)
+    media = getattr(msg, "media", None)
+    return {
+        "id": msg.id,
+        "date": date.isoformat() if hasattr(date, "isoformat") else str(date or ""),
+        "sender_id": getattr(msg, "sender_id", None),
+        "out": bool(getattr(msg, "out", False)),
+        "text": getattr(msg, "text", None) or "",
+        "reply_to_msg_id": getattr(reply_to, "reply_to_msg_id", None),
+        "media": type(media).__name__ if media is not None else None,
+    }
+
+
+def _admin_row(uid: Any, rank: str, users: dict[int, Any]) -> dict[str, Any]:
+    user = users.get(uid)
+    name = ""
+    if user is not None:
+        name = " ".join(
+            part
+            for part in (
+                getattr(user, "first_name", None),
+                getattr(user, "last_name", None),
+            )
+            if part
+        )
+    return {
+        "id": uid,
+        "rank": rank,
+        "name": name,
+        "username": getattr(user, "username", None) if user is not None else None,
+    }
+
+
+@mcp.tool()
+async def telegram_accounts() -> dict[str, Any]:
+    """列出已有账号标签、默认账号和已记录的身份。"""
+    _require_scope("read", "login", "write", "admin")
+    return config.list_accounts()
+
+
+@mcp.tool()
+async def telegram_use_account(account: str, request_id: str) -> dict[str, Any]:
+    """仅在明确要求切换默认账号时调用，需 login 权限。"""
+    _require_scope("login")
+
+    async def switch(label, session):
+        return await auth.use_account(label, session=session)
+
+    return await _idempotent(account, _request_id(request_id), "telegram_use_account", {}, switch)
+
+
+@mcp.tool()
+async def telegram_context(account: str | None = None) -> dict[str, Any]:
+    """核对本次指定账号的实际 Telegram 身份和授权范围。"""
+    label = config.select_account(account)
+    info = {"account": label, "logged_in": False, "me": None, "scopes": sorted(_ACTIVE_SCOPES)}
+    try:
+        session = config.load_session(label)
+    except TgError as exc:
+        return {**info, "status": "not_logged_in", "message": _public_error(exc)}
+    try:
+        async with run_with_client(None, account=label, session=session) as client:
+            me = await client.get_me()
+    except Exception as exc:
+        return {**info, "status": "error", "message": _public_error(exc)}
+    if me is None:
+        return {**info, "status": "not_logged_in", "message": "请重新登录该账号。"}
+    return {
+        **info,
+        "status": "ok",
+        "logged_in": True,
+        "me": {
+            "id": me.id,
+            "username": me.username,
+            "first_name": me.first_name,
+            "last_name": me.last_name,
+        },
+    }
+
+
+@mcp.tool()
+async def telegram_chats(
+    query: str | None = None,
+    limit: int = 20,
+    account: str | None = None,
+    unread_only: bool = False,
+) -> dict[str, Any]:
+    """查询最近会话。account 可用逗号分隔多个账号并行查询，按账号返回结果。"""
+    _require_scope("read")
+    options = {"limit": _limit(limit), "query": query, "unread_only": unread_only}
+    with _guard():
+        if account and "," in account:
+            return await query_accounts(account, **options)
+        return await account_chats(config.select_account(account), **options)
+
+
+@mcp.tool()
+async def telegram_history(
+    chat: str, limit: int = 10, media_only: bool = False, account: str | None = None
+) -> dict[str, Any]:
+    """读取会话最近消息；chat 支持别名/me/@username/数字 id，limit 为 1-100。需要 read 权限。"""
+    _require_scope("read")
+    _required(chat, "chat")
+    limit = _limit(limit)
+    label = config.select_account(account)
+    with _guard():
+        async with run_with_client(None, account=label) as client:
+            entity = chat if chat.startswith("@") else await resolve_chat(client, chat)
+            collected: list[Any] = []
+            scan_left = 300 if media_only else limit
+            offset_id = 0
+            while len(collected) < limit and scan_left > 0:
+                batch = await client.get_messages(
+                    entity, limit=min(scan_left, 50), offset_id=offset_id
+                )
+                if not batch:
+                    break
+                offset_id = batch[-1].id
+                scan_left -= len(batch)
+                for msg in batch:
+                    if media_only and getattr(msg, "media", None) is None:
+                        continue
+                    collected.append(msg)
+                    if len(collected) >= limit:
+                        break
+            return {
+                "ok": True,
+                "account": label,
+                "chat": chat,
+                "messages": [_message_dict(msg) for msg in collected],
+            }
+
+
+@mcp.tool()
+async def telegram_send(
+    chat: str,
+    text: str,
+    request_id: str,
+    reply_to: int | None = None,
+    parse_mode: str | None = None,
+    account: str | None = None,
+) -> dict[str, Any]:
+    """发送文本消息。需要 write 权限；必须提供 request_id 用于幂等去重。"""
+    _require_scope("write")
+    _required(chat, "chat")
+    if not isinstance(text, str) or not text:
+        raise ValueError("text 不能为空")
+    if reply_to is not None and (
+        isinstance(reply_to, bool) or not isinstance(reply_to, int) or reply_to <= 0
+    ):
+        raise ValueError("reply_to 必须是正整数")
+    if parse_mode not in (None, "md", "markdown", "html"):
+        raise ValueError("parse_mode 只能是 md / markdown / html 或省略")
+    rid = _request_id(request_id)
+
+    async def _do(label, session) -> dict[str, Any]:
+        async with run_with_client(None, account=label, session=session) as client:
+            entity = await resolve_chat(client, chat, exact=True)
+            msg = await client.send_message(
+                entity, text, reply_to=reply_to, parse_mode=parse_mode
+            )
+            return {"ok": True, "chat": chat, "message_id": msg.id, "request_id": rid}
+
+    params = {"chat": chat, "text": text, "reply_to": reply_to, "parse_mode": parse_mode}
+    return await _idempotent(account, rid, "telegram_send", params, _do)
+
+
+@mcp.tool()
+async def telegram_admins(chat: str, account: str | None = None) -> dict[str, Any]:
+    """列出群组或频道管理员。需要 read 权限。"""
+    _require_scope("read")
+    _required(chat, "chat")
+    label = config.select_account(account)
+    with _guard():
+        async with run_with_client(None, account=label) as client:
+            entity = chat if chat.startswith("@") else await resolve_chat(client, chat)
+            peer = await client.get_input_entity(entity)
+            users: dict[int, Any] = {}
+            rows: list[dict[str, Any]] = []
+            if isinstance(peer, types.InputPeerChannel):
+                res = await client(
+                    functions.channels.GetParticipantsRequest(
+                        peer,
+                        types.ChannelParticipantsAdmins(),
+                        offset=0,
+                        limit=50,
+                        hash=0,
+                    )
+                )
+                users = {user.id: user for user in getattr(res, "users", []) or []}
+                for participant in getattr(res, "participants", []) or []:
+                    uid = getattr(participant, "user_id", None)
+                    if isinstance(participant, types.ChannelParticipantCreator):
+                        rank = getattr(participant, "rank", None) or "creator"
+                    else:
+                        rank = getattr(participant, "rank", None) or "admin"
+                    rows.append(_admin_row(uid, rank, users))
+            elif isinstance(peer, types.InputPeerChat):
+                res = await client(
+                    functions.messages.GetFullChatRequest(chat_id=peer.chat_id)
+                )
+                users = {user.id: user for user in getattr(res, "users", []) or []}
+                participants = getattr(
+                    getattr(res.full_chat, "participants", None), "participants", []
+                ) or []
+                for participant in participants:
+                    if isinstance(participant, types.ChatParticipantCreator):
+                        rows.append(_admin_row(participant.user_id, "creator", users))
+                    elif isinstance(participant, types.ChatParticipantAdmin):
+                        rows.append(_admin_row(participant.user_id, "admin", users))
+            else:
+                raise TgError("只有群组和频道才有管理员列表")
+            return {"ok": True, "account": label, "chat": chat, "admins": rows}
+
+
+@mcp.tool()
+async def telegram_set_username(
+    chat: str, username: str, request_id: str, account: str | None = None
+) -> dict[str, Any]:
+    """设置群组或频道的公开用户名，普通群会自动升级。需要 admin 权限及 request_id。"""
+    _require_scope("admin")
+    _required(chat, "chat")
+    if not isinstance(username, str):
+        raise ValueError("username 必须是字符串")
+    rid = _request_id(request_id)
+
+    async def _do(label, session) -> dict[str, Any]:
+        from . import management
+
+        async with run_with_client(None, account=label, session=session) as client:
+            return await management.set_username(client, chat, username)
+
+    params = {"chat": chat, "username": username}
+    return await _idempotent(
+        account, rid, "telegram_set_username", params, _do
+    )
+
+
+@mcp.tool()
+async def telegram_set_private(
+    chat: str, request_id: str, account: str | None = None
+) -> dict[str, Any]:
+    """将群组或频道设为私密。需要 admin 权限及 request_id。"""
+    _require_scope("admin")
+    _required(chat, "chat")
+    rid = _request_id(request_id)
+
+    async def _do(label, session) -> dict[str, Any]:
+        from . import management
+
+        async with run_with_client(None, account=label, session=session) as client:
+            return await management.set_private(client, chat)
+
+    return await _idempotent(
+        account, rid, "telegram_set_private", {"chat": chat}, _do
+    )
+
+
+@mcp.tool()
+async def telegram_transfer_owner(
+    chat_id: str,
+    user_id: str,
+    request_id: str,
+    dry_run: bool = False,
+    confirm: bool = False,
+    two_factor_secret: str | None = None,
+    account: str | None = None,
+) -> dict[str, Any]:
+    """转让群组或频道所有权。需要 admin 权限；必须提供 request_id。
+
+    dry_run=True 只返回预览；默认通过 web.launch 返回临时确认链接；
+    同时提供 two_factor_secret 与 confirm=True 时直接完成转让。
+    """
+    _require_scope("admin")
+    _required(chat_id, "chat_id")
+    _required(user_id, "user_id")
+    rid = _request_id(request_id)
+    secret = two_factor_secret if two_factor_secret else None
+    if dry_run:
+        if confirm or secret is not None:
+            raise ValueError("dry_run 不能与 confirm / two_factor_secret 同时使用")
+        mode = "dry_run"
+    elif confirm and secret is not None:
+        mode = "direct"
+    elif not confirm and secret is None:
+        mode = "web"
+    else:
+        raise ValueError("直接转让必须同时提供 two_factor_secret 和 confirm=true")
+
+    async def _do(label, session) -> dict[str, Any]:
+        if mode == "web":
+            from .web import launch
+
+            return await launch(label, chat_id, user_id, session=session)
+
+        from . import management
+
+        async with run_with_client(None, account=label, session=session) as client:
+            info, chat_entity, user_entity = await management.prepare_transfer(
+                client, chat_id, user_id
+            )
+            if mode == "dry_run":
+                return {"ok": True, "dry_run": True, "preview": info}
+            return await management.transfer(client, chat_entity, user_entity, secret)
+
+    params = {
+        "chat_id": chat_id,
+        "user_id": user_id,
+        "dry_run": dry_run,
+        "confirm": confirm,
+        "two_factor_secret": secret,
+    }
+    return await _idempotent(
+        account,
+        rid,
+        "telegram_transfer_owner",
+        params,
+        _do,
+        extra_secrets=(secret,) if secret else (),
+    )
+
+
+@mcp.tool()
+async def telegram_login(
+    request_id: str, account: str | None = None, replace_account: bool = False
+) -> dict[str, Any]:
+    """为指定账号发起网页登录，需要 login 权限与 request_id。
+
+    仅在用户明确同意替换指定标签绑定的身份时传 replace_account=true。
+    返回任务信息与临时链接，用 telegram_task_status 查询进度。
+    """
+    _require_scope("login")
+    rid = _request_id(request_id)
+
+    if replace_account and account is None:
+        raise ValueError("替换身份时请用 account 指明要替换的账号标签。")
+
+    async def _do(label, session) -> dict[str, Any]:
+        from .web import launch
+
+        return await launch(label, replace_account=replace_account)
+
+    params = {"replace_account": replace_account}
+    return await _idempotent(account, rid, "telegram_login", params, _do)
+
+
+@mcp.tool()
+async def telegram_task_status(task_id: str) -> dict[str, Any]:
+    """查询网页登录/转让任务状态；需要 read、login 或 admin 权限。"""
+    _require_scope("read", "login", "admin")
+    tid = _required(task_id, "task_id").strip()
+    with _guard():
+        from .web import task_status
+
+        return await task_status(tid)
+
+
+@mcp.tool()
+async def telegram_task_cancel(task_id: str) -> dict[str, Any]:
+    """按唯一任务号取消仍在等待的登录或转让。"""
+    from .web import cancel_task, task_status
+
+    _require_scope("login", "admin")
+    with _guard():
+        task = await task_status(task_id)
+        _require_scope("login" if task["operation"] == "login" else "admin")
+        return await cancel_task(task_id)
+
+
+def _header_authorized(scope: dict[str, Any], expected: bytes) -> bool:
+    for key, value in scope.get("headers", []):
+        if key.lower() != b"authorization":
+            continue
+        parts = value.strip().split(None, 1)
+        if (
+            len(parts) == 2
+            and parts[0].lower() == b"bearer"
+            and secrets.compare_digest(parts[1].strip(), expected)
+        ):
+            return True
+    return False
+
+
+class _BearerAuthMiddleware:
+    """对全部 HTTP 请求强制校验 Authorization: Bearer。"""
+
+    def __init__(self, app: Any, expected_token: bytes) -> None:
+        self.app = app
+        self.expected_token = expected_token
+
+    async def __call__(self, scope: dict[str, Any], receive: Any, send: Any) -> None:
+        if scope.get("type") != "http":
+            await self.app(scope, receive, send)
+            return
+        if not _header_authorized(scope, self.expected_token):
+            body = b'{"error":"unauthorized"}'
+            await send(
+                {
+                    "type": "http.response.start",
+                    "status": 401,
+                    "headers": [
+                        (b"content-type", b"application/json"),
+                        (b"content-length", str(len(body)).encode("ascii")),
+                        (b"www-authenticate", b"Bearer"),
+                    ],
+                }
+            )
+            await send({"type": "http.response.body", "body": body})
+            return
+        await self.app(scope, receive, send)
+
+
+def _serve_http(port: int) -> None:
+    token = os.environ.get("TG_MCP_TOKEN", "").strip()
+    if not token:
+        raise RuntimeError("streamable-http 模式必须设置环境变量 TG_MCP_TOKEN")
+    import uvicorn
+
+    app = mcp.streamable_http_app()
+    wrapped = _BearerAuthMiddleware(app, token.encode("utf-8"))
+    uvicorn.run(
+        wrapped,
+        host="127.0.0.1",
+        port=port,
+        log_level="warning",
+        access_log=False,
+    )
+
+
+def _port_arg(value: str) -> int:
+    try:
+        port = int(value)
+    except ValueError:
+        raise argparse.ArgumentTypeError("端口必须是整数") from None
+    if not 1 <= port <= 65535:
+        raise argparse.ArgumentTypeError("端口必须在 1-65535 之间")
+    return port
+
+
+def main() -> int:
+    """tg-mcp 入口：默认 stdio；streamable-http 固定监听 127.0.0.1。"""
+    global _ACTIVE_SCOPES
+    parser = argparse.ArgumentParser(
+        prog="tg-mcp",
+        description="Telegram MCP 服务端（默认 stdio；streamable-http 仅监听 127.0.0.1）。",
+    )
+    parser.add_argument(
+        "--transport", choices=("stdio", "streamable-http"), default="stdio"
+    )
+    parser.add_argument("--port", type=_port_arg, default=8765)
+    parser.add_argument(
+        "--scopes",
+        default=None,
+        metavar="SCOPES",
+        help="逗号分隔权限：read,write,admin,login；优先于 TG_MCP_SCOPES，默认 read",
+    )
+    args = parser.parse_args(sys.argv[1:])
+    raw_scopes = args.scopes if args.scopes is not None else os.environ.get("TG_MCP_SCOPES")
+    try:
+        _ACTIVE_SCOPES = _parse_scopes(raw_scopes)
+    except ValueError as exc:
+        parser.error(str(exc))
+    try:
+        if args.transport == "streamable-http":
+            _serve_http(args.port)
+        else:
+            mcp.run(transport="stdio")
+    except KeyboardInterrupt:
+        return 130
+    except Exception as exc:
+        print(f"tg-mcp: {_public_error(exc)}", file=sys.stderr)
+        return 1
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

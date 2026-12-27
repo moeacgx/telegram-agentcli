@@ -1,9 +1,11 @@
 """Chat / search / contacts / profile / privacy / block commands."""
 
+import asyncio
 from datetime import datetime
 
 from telethon import functions, types
 
+from . import config
 from .client import run_with_client
 from .output import TgError, fmt_message_row, json_pp
 from .resolve import resolve_chat
@@ -30,49 +32,93 @@ async def cmd_me(args) -> None:
         print(json_pp(me.to_dict() if me else {}))
 
 
-async def cmd_chats(args) -> None:
-    async with run_with_client(args) as client:
-        dialogs = await client.get_dialogs(limit=args.limit)
-        q = args.query.lower() if args.query else None
-        rows = []
-        for d in dialogs:
-            kind = kind_of(d)
-            if args.type and kind != args.type:
-                continue
-            if args.unread and not d.unread_count:
-                continue
-            if args.archived is not None and bool(d.archived) != args.archived:
-                continue
-            name = d.name or ""
-            uname = getattr(d.entity, "username", None) or ""
-            if q and q not in f"{name} {uname}".lower():
-                continue
-            rows.append((d, kind, name, uname))
+async def chat_rows(client, *, limit, query=None, unread_only=False, kind=None, archived=None):
+    dialogs = await client.get_dialogs(limit=limit)
+    needle = query.lower() if query else ""
+    rows = []
+    for dialog in dialogs:
+        category = kind_of(dialog)
+        if kind and category != kind:
+            continue
+        if unread_only and not dialog.unread_count:
+            continue
+        if archived is not None and bool(dialog.archived) != archived:
+            continue
+        name = dialog.name or ""
+        username = getattr(dialog.entity, "username", None) or ""
+        if needle and needle not in f"{name} {username}".lower():
+            continue
+        rows.append(
+            {
+                "id": dialog.id,
+                "name": name,
+                "username": username,
+                "type": category,
+                "unread": dialog.unread_count,
+                "muted": muted_of(dialog),
+                "archived": dialog.archived,
+            }
+        )
+    return rows
+
+
+def _print_rows(rows):
+    if not rows:
+        print("(no chats matched)")
+    for row in rows:
+        mark = "M" if row["muted"] else " "
+        unread = f"({row['unread']})" if row["unread"] else ""
+        handle = "@" + row["username"] if row["username"] else ""
+        print(f"{row['type']:<8} {row['id']:>14} {mark}{unread:<5} {row['name']} {handle}")
+
+
+async def account_chats(account, **options):
+    async with run_with_client(None, account=account) as client:
+        rows = await chat_rows(client, **options)
+    return {"ok": True, "account": account, "chats": rows}
+
+
+async def query_accounts(account, **options):
+    labels = list(dict.fromkeys(config.normalize_account(item) for item in account.split(",")))
+
+    async def fetch(label):
+        try:
+            return await account_chats(label, **options)
+        except Exception as exc:
+            message = str(exc) if isinstance(exc, TgError) else type(exc).__name__
+            return {"ok": False, "account": label, "error": message}
+
+    results = await asyncio.gather(*(fetch(label) for label in labels))
+    return {"ok": all(row["ok"] for row in results), "results": results}
+
+
+async def cmd_chats(args) -> int:
+    options = {
+        "limit": args.limit,
+        "query": args.query,
+        "unread_only": args.unread,
+        "kind": args.type,
+        "archived": args.archived,
+    }
+    if args.account and "," in args.account:
+        data = await query_accounts(args.account, **options)
         if args.json:
-            print(
-                json_pp(
-                    [
-                        {
-                            "id": d.id,
-                            "name": name,
-                            "username": uname,
-                            "type": kind,
-                            "unread": d.unread_count,
-                            "muted": muted_of(d),
-                            "archived": d.archived,
-                        }
-                        for d, kind, name, uname in rows
-                    ]
-                )
-            )
-            return
-        if not rows:
-            print("(no chats matched)")
-            return
-        for d, kind, name, uname in rows:
-            mark = "M" if muted_of(d) else " "
-            unread_s = f"({d.unread_count})" if d.unread_count else ""
-            print(f"{kind:<8} {d.id:>14} {mark}{unread_s:<5} {name} {'@' + uname if uname else ''}")
+            print(json_pp(data))
+        else:
+            for row in data["results"]:
+                print(f"【{row['account']}】")
+                if row["ok"]:
+                    _print_rows(row["chats"])
+                else:
+                    print(row["error"])
+        return 0 if data["ok"] else 1
+    async with run_with_client(args) as client:
+        rows = await chat_rows(client, **options)
+    if args.json:
+        print(json_pp(rows))
+    else:
+        _print_rows(rows)
+    return 0
 
 
 def kind_of(d) -> str:
@@ -320,11 +366,15 @@ async def cmd_privacy_set(args) -> None:
     async with run_with_client(args) as client:
         # rules need Input* rule classes and InputUser entries
         resolved_allow = [
-            _input_user(client, await client.get_input_entity(await resolve_chat(client, u)))
+            _input_user(
+                client, await client.get_input_entity(await resolve_chat(client, u, exact=True))
+            )
             for u in args.allow
         ]
         resolved_deny = [
-            _input_user(client, await client.get_input_entity(await resolve_chat(client, u)))
+            _input_user(
+                client, await client.get_input_entity(await resolve_chat(client, u, exact=True))
+            )
             for u in args.deny
         ]
         rules: list = []
@@ -349,14 +399,14 @@ async def cmd_privacy_set(args) -> None:
 
 async def cmd_block(args) -> None:
     async with run_with_client(args) as client:
-        entity = await resolve_chat(client, args.user)
+        entity = await resolve_chat(client, args.user, exact=True)
         await client(functions.contacts.BlockRequest(id=entity))
         print(f"Blocked {args.user}")
 
 
 async def cmd_unblock(args) -> None:
     async with run_with_client(args) as client:
-        entity = await resolve_chat(client, args.user)
+        entity = await resolve_chat(client, args.user, exact=True)
         await client(functions.contacts.UnblockRequest(id=entity))
         print(f"Unblocked {args.user}")
 

@@ -17,16 +17,16 @@ jobs:
       - name: Build package
         run: uv build
 
-      # Requires PyPI Trusted Publishing to be configured once:
-      # PyPI project "telegram-userbot-cli" → Publishing → Add Trusted Publisher →
-      # owner=noexcs, repository=telegram-cli, workflow=release.yml.
-      - name: Publish to PyPI
-        uses: pypa/gh-action-pypi-publish@release/v1
-        with:
-          packages-dir: dist/
-
       - name: GitHub Release
         uses: softprops/action-gh-release@v2
         with:
           files: dist/*
+          fail_on_unmatched_files: true
           generate_release_notes: true
+
+      # 在 PyPI 为本仓库的 release.yml 配置可信发布者后，设置仓库变量 PUBLISH_PYPI=true。
+      - name: Publish to PyPI
+        if: vars.PUBLISH_PYPI == 'true'
+        uses: pypa/gh-action-pypi-publish@release/v1
+        with:
+          packages-dir: dist/

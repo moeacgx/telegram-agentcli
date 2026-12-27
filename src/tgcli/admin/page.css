@@ -1,0 +1,42 @@
+* { box-sizing: border-box; }
+[hidden], :empty:is(#error, #hint) { display: none !important; }
+body {
+  margin: 0;
+  background: #f3f6fa;
+  color: #142c42;
+  font: 15px/1.65 Inter, "Microsoft YaHei", sans-serif;
+}
+main { width: min(100% - 32px, 492px); margin: clamp(32px, 12vh, 140px) auto; }
+header, footer { display: flex; justify-content: space-between; align-items: center; gap: 8px; }
+header { margin: 0 4px 16px; }
+strong { letter-spacing: -.4px; font-size: 18px; }
+#timer { font-variant-numeric: tabular-nums; color: #306381; }
+section {
+  background: white;
+  padding: clamp(20px, 5vw, 32px);
+  border: 1px solid #dce4ee;
+  border-radius: 16px;
+  box-shadow: 0 6px 24px #16355008;
+}
+h1 { font-size: 26px; margin: 4px 0 12px; line-height: 1.35; }
+p { color: #516478; white-space: pre-line; overflow-wrap: anywhere; margin: 8px 0; }
+#account { margin: 0; color: #066899; font-size: 14px; font-weight: 600; }
+button, input { color: inherit; background: white; border: 1px solid #cdd8e5; padding: 12px 16px; font: inherit; border-radius: 10px; width: 100%; }
+button { cursor: pointer; }
+button:hover { border-color: #066899; background: #f5fbff; }
+:focus-visible { outline: 3px solid #5eb5e0; outline-offset: 2px; }
+button:disabled { cursor: wait; opacity: .65; }
+#choices { display: grid; gap: 12px; margin-top: 22px; }
+#choices button { text-align: left; padding-right: 34px; position: relative; }
+#choices button::after { content: '›'; position: absolute; right: 15px; top: calc(50% - 22px); font-size: 26px; color: #066899; }
+b { display: block; font-size: 16px; }
+#choices span, aside { font-size: 14px; color: #516478; }
+form { margin-top: 20px; }
+input { margin: 6px 0 16px; font-size: 16px; }
+#submit { background: #066899; border-color: #066899; color: white; font-weight: 600; }
+#submit:hover { background: #045883; }
+#qr { display: block; width: min(100%, 262px); height: auto; margin: 10px auto; }
+footer button { width: auto; border: 0; color: #075886; padding: 6px 0; margin-top: 18px; }
+[data-action="cancel"] { color: #96502e; margin-left: auto; }
+#error { color: #ab3626; }
+aside { padding: 16px 6px; }

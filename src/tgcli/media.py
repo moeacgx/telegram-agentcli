@@ -49,7 +49,7 @@ async def cmd_dl(args) -> None:
 
 async def cmd_sf(args) -> None:
     async with run_with_client(args) as client:
-        entity = await resolve_chat(client, args.chat)
+        entity = await resolve_chat(client, args.chat, exact=True)
         files = [os.path.expanduser(f) for f in args.files]
         # single file must be a string; a list of 2-10 becomes an album
         payload = files[0] if len(files) == 1 else files
@@ -60,7 +60,7 @@ async def cmd_sf(args) -> None:
 
 async def cmd_voice(args) -> None:
     async with run_with_client(args) as client:
-        entity = await resolve_chat(client, args.chat)
+        entity = await resolve_chat(client, args.chat, exact=True)
         await client.send_file(entity, os.path.expanduser(args.file), voice_note=True)
         print("Voice note sent")
 
@@ -70,14 +70,14 @@ async def cmd_sticker(args) -> None:
     if not os.path.exists(path):
         raise TgError(f"file not found: {path}")
     async with run_with_client(args) as client:
-        entity = await resolve_chat(client, args.chat)
+        entity = await resolve_chat(client, args.chat, exact=True)
         await client.send_file(entity, path, force_document=False)
         print("Sticker sent")
 
 
 async def cmd_gif(args) -> None:
     async with run_with_client(args) as client:
-        entity = await resolve_chat(client, args.chat)
+        entity = await resolve_chat(client, args.chat, exact=True)
         # GIF search = inline query to the built-in @gif bot (searchGifs was
         # removed from the TL layer; this is what official clients use)
         res = await client(

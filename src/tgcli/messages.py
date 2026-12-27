@@ -39,36 +39,36 @@ def parse_when(spec: str) -> datetime:
 
 async def cmd_send(args) -> None:
     async with run_with_client(args) as client:
-        entity = await resolve_chat(client, args.chat)
+        entity = await resolve_chat(client, args.chat, exact=True)
         msg = await client.send_message(entity, " ".join(args.text), parse_mode=args.parse_mode)
         print(f"Message sent (id: {msg.id})")
 
 
 async def cmd_reply(args) -> None:
     async with run_with_client(args) as client:
-        entity = await resolve_chat(client, args.chat)
+        entity = await resolve_chat(client, args.chat, exact=True)
         msg = await client.send_message(entity, " ".join(args.text), reply_to=args.msg_id)
         print(f"Reply sent (id: {msg.id})")
 
 
 async def cmd_edit(args) -> None:
     async with run_with_client(args) as client:
-        entity = await resolve_chat(client, args.chat)
+        entity = await resolve_chat(client, args.chat, exact=True)
         await client.edit_message(entity, args.msg_id, args.new_text)
         print("Message edited")
 
 
 async def cmd_del(args) -> None:
     async with run_with_client(args) as client:
-        entity = await resolve_chat(client, args.chat)
+        entity = await resolve_chat(client, args.chat, exact=True)
         await client.delete_messages(entity, args.ids, revoke=True)
         print(f"Deleted {len(args.ids)} message(s)")
 
 
 async def cmd_fwd(args) -> None:
     async with run_with_client(args) as client:
-        from_entity = await resolve_chat(client, args.from_chat)
-        to_entity = await resolve_chat(client, args.to)
+        from_entity = await resolve_chat(client, args.from_chat, exact=True)
+        to_entity = await resolve_chat(client, args.to, exact=True)
         sent = await client.forward_messages(to_entity, args.msg_ids, from_peer=from_entity)
         print(f"Forwarded {len(sent)} message(s)")
 
@@ -77,7 +77,7 @@ async def cmd_poll(args) -> None:
     if len(args.options) < 2:
         raise TgError("a poll needs at least 2 options")
     async with run_with_client(args) as client:
-        entity = await resolve_chat(client, args.chat)
+        entity = await resolve_chat(client, args.chat, exact=True)
         answers = [
             types.PollAnswer(
                 text=types.TextWithEntities(text=a, entities=[]),
@@ -104,7 +104,7 @@ async def cmd_schedule(args) -> None:
     if when <= datetime.now().astimezone():
         raise TgError("schedule time must be in the future")
     async with run_with_client(args) as client:
-        entity = await resolve_chat(client, args.chat)
+        entity = await resolve_chat(client, args.chat, exact=True)
         msg = await client.send_message(entity, " ".join(args.text), schedule=when)
         print(f"Scheduled (id: {msg.id}) for {fmt_date(when)}")
 
@@ -127,14 +127,14 @@ async def cmd_scheduled(args) -> None:
 
 async def cmd_unschedule(args) -> None:
     async with run_with_client(args) as client:
-        entity = await resolve_chat(client, args.chat)
+        entity = await resolve_chat(client, args.chat, exact=True)
         await client(functions.messages.DeleteScheduledMessagesRequest(peer=entity, id=args.ids))
         print(f"Unscheduled {len(args.ids)} message(s)")
 
 
 async def cmd_draft(args) -> None:
     async with run_with_client(args) as client:
-        entity = await resolve_chat(client, args.chat)
+        entity = await resolve_chat(client, args.chat, exact=bool(args.text))
         if args.text:
             text = " ".join(args.text)
             await client(functions.messages.SaveDraftRequest(peer=entity, message=text))
@@ -149,7 +149,7 @@ async def cmd_draft(args) -> None:
 
 async def cmd_draft_clear(args) -> None:
     async with run_with_client(args) as client:
-        entity = await resolve_chat(client, args.chat)
+        entity = await resolve_chat(client, args.chat, exact=True)
         # an empty message clears the draft
         await client(functions.messages.SaveDraftRequest(peer=entity, message=""))
         print("Draft cleared")
@@ -157,7 +157,7 @@ async def cmd_draft_clear(args) -> None:
 
 async def cmd_react(args) -> None:
     async with run_with_client(args) as client:
-        entity = await resolve_chat(client, args.chat)
+        entity = await resolve_chat(client, args.chat, exact=True)
         await client(
             functions.messages.SendReactionRequest(
                 peer=entity,
@@ -171,7 +171,7 @@ async def cmd_react(args) -> None:
 
 async def cmd_unreact(args) -> None:
     async with run_with_client(args) as client:
-        entity = await resolve_chat(client, args.chat)
+        entity = await resolve_chat(client, args.chat, exact=True)
         # an empty reaction list removes our reaction
         await client(
             functions.messages.SendReactionRequest(peer=entity, msg_id=args.msg_id, reaction=[])
@@ -181,14 +181,14 @@ async def cmd_unreact(args) -> None:
 
 async def cmd_pin(args) -> None:
     async with run_with_client(args) as client:
-        entity = await resolve_chat(client, args.chat)
+        entity = await resolve_chat(client, args.chat, exact=True)
         await client.pin_message(entity, args.msg_id)
         print(f"Pinned message {args.msg_id}")
 
 
 async def cmd_unpin(args) -> None:
     async with run_with_client(args) as client:
-        entity = await resolve_chat(client, args.chat)
+        entity = await resolve_chat(client, args.chat, exact=True)
         if args.msg_id is None:
             await client.unpin_message(entity)
             print("Unpinned all messages")
@@ -199,7 +199,7 @@ async def cmd_unpin(args) -> None:
 
 async def cmd_read(args) -> None:
     async with run_with_client(args) as client:
-        entity = await resolve_chat(client, args.chat)
+        entity = await resolve_chat(client, args.chat, exact=True)
         await client.send_read_acknowledge(entity, clear_mentions=True)
         print("Marked as read")
 
@@ -226,7 +226,7 @@ async def cmd_msg_link(args) -> None:
 async def cmd_contact_card(args) -> None:
     first, _, last = args.name.partition(" ")
     async with run_with_client(args) as client:
-        entity = await resolve_chat(client, args.chat)
+        entity = await resolve_chat(client, args.chat, exact=True)
         msg = await client.send_message(
             entity,
             file=types.InputMediaContact(
@@ -259,7 +259,7 @@ async def cmd_buttons(args) -> None:
                 cells.append(f"[{idx}] {b.text} ({kind})")
                 idx += 1
             print("  ".join(cells))
-        print(f"press one with: tg press {args.chat} {args.msg_id} <index|text>")
+        print(f"点击按钮请用 tg --account {args.account} press {msg.chat_id} {args.msg_id} <index|text>")
         print("an exact button text wins over an index (e.g. press ... 1 hits button '1');")
         print("use --by-index to force an index, or --by-text to force a label")
 
@@ -299,7 +299,7 @@ def _resolve_button_index(msg, spec: str, by_text: bool, by_index: bool) -> int:
 
 async def cmd_press(args) -> None:
     async with run_with_client(args) as client:
-        entity = await resolve_chat(client, args.chat)
+        entity = await resolve_chat(client, args.chat, exact=True)
         msg = await client.get_messages(entity, ids=args.msg_id)
         idx = _resolve_button_index(msg, args.button, args.by_text, args.by_index)
         res = await msg.click(idx)
