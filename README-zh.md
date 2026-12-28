@@ -26,9 +26,11 @@
 
 > 试着对 Agent 说：“工作号和个人号都有哪些未读？按账号分开列，再帮我总结一下工作号里「读者交流」最近 20 条消息。”
 
+💡 **想用可视化面板？** 推荐 [Telegram Panel](https://github.com/moeacgx/Telegram-Panel)。你可以在 Web 面板里集中管理多个账号、群组和频道，也可以用 CLI 操作，或通过 MCP 交给 Agent 管理。
+
 ## 太复杂了？让 Agent 帮你安装
 
-把下面这段复制给能操作你电脑的 Agent。你只需要在浏览器里完成登录。
+把下面这段复制给能操作你电脑的 Agent，让它安装 **telegram-agentcli**。你只需要在浏览器里完成登录。
 
 ~~~text
 请帮我在本机安装 https://github.com/moeacgx/telegram-agentcli 的 main 分支。

@@ -26,9 +26,11 @@
 
 > Try asking your agent “List unread chats separately for my work and personal accounts, then summarize the last 20 messages in Readers on my work account.”
 
+💡 **Prefer a dashboard?** Try [Telegram Panel](https://github.com/moeacgx/Telegram-Panel). Manage multiple accounts, groups and channels from a web dashboard, the CLI or your agent via MCP.
+
 ## Want your agent to install it?
 
-Copy this into an agent that can run commands on your computer.
+To install **telegram-agentcli**, copy this into an agent that can run commands on your computer.
 
 ~~~text
 Install the main branch of https://github.com/moeacgx/telegram-agentcli on this machine.
