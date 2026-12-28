@@ -23,6 +23,7 @@ mcp = ["mcp>=1.12,<2"]
 
 [project.scripts]
 tg = "tgcli.cli:main"
+tg-api = "tgcli.folder_api:main"
 tg-mcp = "tgcli.mcp_server:main"
 
 [dependency-groups]

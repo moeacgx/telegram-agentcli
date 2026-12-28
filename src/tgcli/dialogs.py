@@ -5,7 +5,7 @@ import re
 import time
 from datetime import datetime
 
-from telethon import functions, types, utils
+from telethon import functions, types
 
 from .client import run_with_client
 from .output import TgError, fmt_date, json_pp
@@ -119,6 +119,8 @@ def _invite_username(link: str) -> str | None:
 
 
 async def cmd_join(args) -> None:
+    if re.search(r"(?i)(?:t\.me/|telegram\.me/|tg://)addlist[/?]", args.link):
+        raise TgError("文件夹链接请用 tg folder-preview 预览或 tg folder-join 加入。")
     async with run_with_client(args) as client:
         h = _invite_hash(args.link)
         if h:
@@ -209,25 +211,39 @@ def _filter_title(f) -> str:
     return getattr(t, "text", None) or str(t or "?")
 
 
-async def _get_filters(client, *, include_shared: bool = False) -> list:
+async def _get_filters(client) -> list:
     res = await client(functions.messages.GetDialogFiltersRequest())
     folders = getattr(res, "filters", None) or []
-    allowed = (
-        (types.DialogFilter, types.DialogFilterChatlist) if include_shared else types.DialogFilter
-    )
+    allowed = (types.DialogFilter, types.DialogFilterChatlist)
     return [f for f in folders if isinstance(f, allowed)]
 
 
-async def _find_filter(client, spec: str):
-    for f in await _get_filters(client):
-        if str(f.id) == spec or _filter_title(f).lower() == spec.lower():
-            return f
-    raise TgError(f"folder not found: {spec!r}", "list folders with: tg folders")
+async def _find_filter(client, spec: str | int):
+    filters = await _get_filters(client)
+    # 自动化传入整数 ID，失效后禁止回退到同名文件夹。
+    if isinstance(spec, int):
+        for folder in filters:
+            if folder.id == spec:
+                return folder
+        raise TgError(f"找不到文件夹 ID {spec}。")
+    spec = spec.strip()
+    if not spec:
+        raise TgError("请指定文件夹 ID 或完整名称。")
+    for folder in filters:
+        if str(folder.id) == spec:
+            return folder
+    matches = [f for f in filters if _filter_title(f).casefold() == spec.casefold()]
+    if len(matches) > 1:
+        ids = ", ".join(str(f.id) for f in matches)
+        raise TgError(f"存在同名文件夹，请用文件夹 ID 指定目标（{ids}）。")
+    if matches:
+        return matches[0]
+    raise TgError(f"找不到文件夹 {spec!r}。", f"tg --account {client.tg_account} folders")
 
 
 async def cmd_folders(args) -> None:
     async with run_with_client(args) as client:
-        filters = await _get_filters(client, include_shared=True)
+        filters = await _get_filters(client)
         if args.json:
             print(json_pp([f.to_dict() for f in filters]))
             return
@@ -235,68 +251,92 @@ async def cmd_folders(args) -> None:
             print("(no folders — create one with: tg folder-create <name> --chat <chat>)")
             return
         for f in filters:
-            print(f"[{f.id:>2}] {_filter_title(f)}  ({len(f.include_peers)} chats)")
+            size = len(f.pinned_peers) + len(f.include_peers)
+            print(f"[{f.id:>2}] {_filter_title(f)}  ({size} chats)")
+
+
+async def save_filter(client, folder):
+    request = functions.messages.UpdateDialogFilterRequest(id=folder.id, filter=folder)
+    if not await client(request):
+        raise TgError("Telegram 未确认文件夹更新，请核对文件夹内容。")
+
+
+async def create_filter(client, title, peers):
+    existing = await _get_filters(client)
+    folder = types.DialogFilter(
+        id=max((f.id for f in existing), default=1) + 1,
+        title=types.TextWithEntities(text=title, entities=[]),
+        pinned_peers=[],
+        include_peers=peers,
+        exclude_peers=[],
+    )
+    await save_filter(client, folder)
+    return folder
 
 
 async def cmd_folder_create(args) -> None:
     if not args.chat:
         raise TgError("pass at least one chat: --chat <chat>")
     async with run_with_client(args) as client:
-        existing = await _get_filters(client)
-        new_id = max((f.id for f in existing), default=1) + 1
         peers = [await _input_peer(client, c) for c in args.chat]
-        filt = types.DialogFilter(
-            id=new_id,
-            title=types.TextWithEntities(text=args.name, entities=[]),
-            pinned_peers=[],
-            include_peers=peers,
-            exclude_peers=[],
-        )
-        await client(functions.messages.UpdateDialogFilterRequest(id=new_id, filter=filt))
-        print(f"Folder created: [{new_id}] {args.name} ({len(peers)} chats)")
+        folder = await create_filter(client, args.name, peers)
+        print(f"Folder created: [{folder.id}] {args.name} ({len(peers)} chats)")
 
 
 async def cmd_folder_assign(args) -> None:
     async with run_with_client(args) as client:
         filt = await _find_filter(client, args.folder)
-        known = {utils.get_peer_id(p) for p in filt.include_peers}
+        known = {await client.get_peer_id(p) for p in [*filt.pinned_peers, *filt.include_peers]}
         added = 0
         for c in args.chat:
             peer = await _input_peer(client, c)
-            if utils.get_peer_id(peer) not in known:
+            peer_id = await client.get_peer_id(peer)
+            if peer_id not in known:
+                known.add(peer_id)
                 filt.include_peers.append(peer)
                 added += 1
-        await client(functions.messages.UpdateDialogFilterRequest(id=filt.id, filter=filt))
+        await save_filter(client, filt)
         print(f"Added {added} chat(s) to folder [{filt.id}] {_filter_title(filt)}")
 
 
 async def cmd_folder_rm(args) -> None:
     async with run_with_client(args) as client:
         filt = await _find_filter(client, args.folder)
-        wanted = {utils.get_peer_id(await _input_peer(client, c)) for c in args.chat}
-        kept = [p for p in filt.include_peers if utils.get_peer_id(p) not in wanted]
-        removed = len(filt.include_peers) - len(kept)
+        # 已失效的频道无法重新获取实体，直接匹配文件夹里的带标记 ID。
+        wanted = set()
+        for chat in args.chat:
+            if re.fullmatch(r"-\d+", chat.strip()):
+                wanted.add(int(chat))
+            else:
+                wanted.add(await client.get_peer_id(await _input_peer(client, chat)))
+        kept = [p for p in filt.include_peers if await client.get_peer_id(p) not in wanted]
+        pinned = [p for p in filt.pinned_peers if await client.get_peer_id(p) not in wanted]
+        removed = len(filt.include_peers) + len(filt.pinned_peers) - len(kept) - len(pinned)
         if not removed:
             raise TgError("none of the given chats are in that folder")
-        # the server rejects filters with an empty include_peers unless they
-        # match by category (contacts/groups/…)
-        if not kept and not any(
-            getattr(filt, f, False)
-            for f in ("contacts", "non_contacts", "groups", "broadcasts", "bots")
-        ):
-            raise TgError(
-                "a folder cannot become empty",
-                "delete it instead: tg folder-del <folder>",
+        # 没有自动分类规则时，至少保留一个普通或置顶会话。
+        if (
+            not kept
+            and not pinned
+            and not any(
+                getattr(filt, f, False)
+                for f in ("contacts", "non_contacts", "groups", "broadcasts", "bots")
             )
+        ):
+            raise TgError("文件夹至少需要保留一个会话。")
         filt.include_peers = kept
-        await client(functions.messages.UpdateDialogFilterRequest(id=filt.id, filter=filt))
+        filt.pinned_peers = pinned
+        await save_filter(client, filt)
         print(f"Removed {removed} chat(s) from folder [{filt.id}] {_filter_title(filt)}")
 
 
 async def cmd_folder_del(args) -> None:
     async with run_with_client(args) as client:
         filt = await _find_filter(client, args.folder)
-        # no filter object with the id = delete the folder
+        if isinstance(filt, types.DialogFilterChatlist):
+            raise TgError(
+                "请在 Telegram 中管理共享文件夹的退出或删除。撤销链接用 folder-link-revoke。"
+            )
         await client(functions.messages.UpdateDialogFilterRequest(id=filt.id))
         print(f"Folder deleted: [{filt.id}] {_filter_title(filt)}")
 

@@ -14,6 +14,7 @@ from . import (
     contacts,
     dialogs,
     discovery,
+    folder_links,
     groups,
     listen,
     management,
@@ -84,6 +85,7 @@ def build_parser() -> argparse.ArgumentParser:
         mod.setup(sub, common)
 
     resolve.setup_alias(sub, common)
+    folder_links.setup(sub, common)
     management.setup(sub, common)
     return p
 

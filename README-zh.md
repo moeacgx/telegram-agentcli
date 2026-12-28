@@ -2,7 +2,7 @@
 
 通过 MCP 或 Skill，让 Agent 用你的 Telegram 账号管理群组和频道。你可以指定账号查未读、核对管理员、发消息，或把群组改为公开。扫码登录和两步验证由你在临时网页上完成。需要手动操作时，直接在终端运行 `tg`。
 
-[English](README.md) · [接入 MCP](#mcp) · [安装 Skill](#skill) · [命令表](#命令) · [待办](#待办) · [下载版本](https://github.com/moeacgx/telegram-agentcli/releases)
+[English](README.md) · [接入 MCP](#mcp) · [安装 Skill](#skill) · [TopicBackup](#topicbackup) · [命令表](#命令) · [待办](#待办) · [下载版本](https://github.com/moeacgx/telegram-agentcli/releases)
 
 ## 可以直接这样说
 
@@ -14,8 +14,10 @@
 | 用工作号把群组设为公开，用户名用 `@example_group`，把链接给我。 | 核对会话 ID，设置用户名并返回链接 | MCP / Skill |
 | 预览把频道转给 `@example_user`，让我先核对接收人。 | 仅预览当前频道和接收人 | MCP / Skill |
 | 列出我的聊天文件夹，包括共享文件夹。 | 调用 `tg folders` | Skill |
+| 用工作号分享「读者交流」文件夹，把链接给我。 | 创建文件夹链接，列出分享范围 | MCP / Skill |
+| 看看这个文件夹链接里有哪些群，只加入我选的两个。 | 预览后按会话 ID 添加 | MCP / Skill |
 
-**MCP** 提供 14 个工具，适合需要按权限开放操作的客户端。**Skill** 通过本机 `tg` 调用完整命令表，覆盖建群、邀请成员、文件夹和媒体操作。**CLI** 可直接用于终端和脚本。三种入口共用账号标签和登录状态。
+**MCP** 提供 20 个工具，适合需要按权限开放操作的客户端。**Skill** 通过本机 `tg` 调用完整命令表，覆盖建群、邀请成员、文件夹和媒体操作。**CLI** 可直接用于终端和脚本。三种入口共用账号标签和登录状态。
 
 ## 快速开始
 
@@ -56,6 +58,8 @@ tg login --account 工作号 --web
 | `login` | `telegram_login`、`telegram_login_batch`、`telegram_use_account` |
 | `write` | `telegram_send` |
 | `admin` | `telegram_set_username`、`telegram_set_private`、`telegram_transfer_owner` |
+| `read` 或 `admin` | `telegram_folder_preview` |
+| `admin` | `telegram_folder_share`、`telegram_folder_links`、`telegram_folder_link_edit`、`telegram_folder_link_revoke`、`telegram_folder_join` |
 | `read`、`login` 或 `admin` | `telegram_task_status` |
 | 登录任务用 `login`，转让任务用 `admin` | `telegram_task_cancel` |
 
@@ -178,6 +182,84 @@ MCP 使用 `telegram_login_batch`，传入唯一的 `request_id`。用 `count` �
 两者省略时管理员可在网页填写数量或选文件。用 `telegram_task_status` 查看 `items` 和 `summary`。
 单项 `completed` 表示该标签登录成功。批次 `partial` 表示部分失败，`skipped` 表示全部跳过。
 已结束批次可用新的 `request_id` 和原任务编号 `retry_task_id` 重试失败和未完成项。
+
+## 文件夹分享链接
+
+分享时使用文件夹 ID 或唯一完整名称。以下示例为工作号生成一条链接并查询已创建的链接。
+
+~~~sh
+tg --account 工作号 folder-share 读者交流 --title 读者群
+tg --account 工作号 folder-links 读者交流 --json
+~~~
+
+首次分享会把普通文件夹转成共享文件夹。带自动分类或排除规则的文件夹需要先用指定会话另建文件夹。
+默认分享其中有邀请权限的群组和频道，以及可直接加入的公开会话。私聊和机器人会被过滤。
+可重复使用 `--chat` 限定范围，支持会话 ID、@用户名和唯一完整名称。
+编辑链接时，`--chat` 指定替换后的完整列表。仅修改标题时使用 `--title`。
+
+收到 `https://t.me/addlist/…` 链接时，先预览，再按需选择。将示例链接和 ID 替换为实际值。
+
+~~~sh
+tg --account 个人号 folder-preview https://t.me/addlist/Example --json
+tg --account 个人号 folder-join https://t.me/addlist/Example --chat -1001234567890
+~~~
+
+省略 `--chat` 时加入全部待添加会话。对已添加的文件夹，只补充缺少的会话。
+MCP 对应参数为 `folder`、`link`、`title` 和字符串列表 `chats`，写操作还需唯一的 `request_id`。
+
+## TopicBackup
+
+在 TopicBackup 里选择账号、文件夹和已有的分享链接。频道失效后移除旧频道，
+历史消息克隆完成后再加入新频道。对外分发的链接沿用原地址。
+
+1. 用 `tg accounts --json` 核对账号。在同一份配置的 `.env` 中设置独立的随机令牌 `TG_API_TOKEN`。
+2. 运行 `tg-api`。默认只监听 `127.0.0.1:8767`，可用 `--port` 修改端口。每份配置同时运行一个实例。
+3. 在 TopicBackup 系统设置中填写根地址 `http://127.0.0.1:8767` 和令牌，测试连接并保存。
+   跨机器时通过 HTTPS 反向代理访问，转发 `Authorization` 请求头并禁用缓存。
+4. 打开任务组的文件夹同步，选择账号、文件夹和要维护的链接，保存后预览初始化范围。
+   也可以先预览并确认创建文件夹或链接。所选账号需要能够访问目标频道，并有权分享。
+
+同步只增删指定 ID，保留其他会话和原链接中手动选择的范围。移除会导致静态文件夹或指定链接为空时，
+`deferred_ids` 会列出暂时保留的频道，恢复完成后随新频道一起替换。原链接失效时任务报错，
+管理员需要重新核对绑定。已经加入该文件夹的用户可能需要在 Telegram 中确认添加新频道。
+
+### REST 接口
+
+所有路径以 `/api/v1` 开头，所有请求携带 `Authorization: Bearer <TG_API_TOKEN>`。
+令牌可以管理此配置下各账号的文件夹与分享链接，只在后端使用。
+
+| 方法和路径 | 用途 |
+| --- | --- |
+| `GET /health` | 核对服务和令牌 |
+| `GET /accounts`、`GET /accounts/{account}` | 列出本地账号、查询指定账号的 Telegram 身份 |
+| `GET /folders?account=工作号` | 列出普通和共享文件夹，返回实际 `user_id` |
+| `GET /folders/{id}/chats`、`GET /folders/{id}/links` | 用查询参数 `account` 列出会话及可分享状态、自己创建的链接 |
+| `POST /folders/preview`、`POST /folders` | 用 `chats` 预览，创建时增加 `title` |
+| `POST /folders/{id}/links` | 指定 `chats` 或显式传 `include_all_shareable: true` 创建链接，可传 `title` |
+| `PATCH /folders/{id}/links/{slug}`、`DELETE /folders/{id}/links/{slug}` | 手动更改标题或完整分享范围、撤销链接 |
+| `POST /folders/{id}/preview`、`POST /folders/{id}/sync` | 预览、执行增量同步。省略 `invite_slug` 时只操作文件夹 |
+| `POST /folders/{id}/add`、`/remove`、`/replace` | 添加或移除用 `chats`，替换用 `old_chat_id` 和 `new_chat_id` |
+| `GET /tasks/{task_id}` | 查询写入结果 |
+
+例如先向 `POST /api/v1/folders/3/preview` 提交以下 JSON，确认 `added`、`removed`、
+`link_added`、`link_removed` 和 `skipped_ids` 后，将同一份 JSON 提交到 `/folders/3/sync`。
+请用实际的账号、ID 和链接标识替换示例值。
+
+~~~json
+{
+  "account": "工作号",
+  "user_id": 123456789,
+  "request_id": "recovery-781-completed",
+  "invite_slug": "Example",
+  "remove": [-1001234567890],
+  "add": [-1009876543210]
+}
+~~~
+
+所有写入均核对 `account` 和 `user_id`，按账号和 `request_id` 保存结果。预览可省略 `request_id`。
+写入成功返回 `task_id`，指定链接时同步结果包含 `invite_url` 和 `invite_url_unchanged`。
+服务端请求超时为 30 秒。超时或 `retryable: true` 时按原参数、原编号重试。
+若返回 `result_unknown`，先刷新列表核对创建结果。
 
 ## 命令行登录
 
@@ -307,9 +389,15 @@ CLI、MCP 和 Skill 共用配置。需要自定义 API 或代理时，将 `.env.
 | `tg privacy set <键> all\|contacts\|nobody` | 修改隐私设置；`--allow 用户` / `--deny 用户` 精细化 |
 | `tg block <用户>` / `tg unblock <用户>` / `tg blocked` | 封锁管理 |
 | `tg folders` | 列出普通和共享聊天文件夹 |
+| `tg folder-share <文件夹> [--title 标题] [--chat 会话]…` | [生成文件夹分享链接](#文件夹分享链接) |
+| `tg folder-links <文件夹>` | 查看当前账号创建的链接和会话 ID |
+| `tg folder-link-edit <文件夹> <链接> [--title 标题] [--chat 会话]…` | 修改链接标题或替换全部分享范围 |
+| `tg folder-link-revoke <文件夹> <链接>` | 撤销指定链接 |
+| `tg folder-preview <链接>` | 预览会话列表和添加状态 |
+| `tg folder-join <链接> [--chat 会话]…` | 加入共享文件夹或补加指定会话 |
 | `tg folder-create <名称> --chat <会话>...` | 创建文件夹并加入会话 |
 | `tg folder-assign <文件夹> <会话...>` | 向文件夹追加会话 |
-| `tg folder-del <文件夹>` | 删除文件夹 |
+| `tg folder-del <文件夹>` | 删除普通文件夹。共享文件夹的退出和删除在 Telegram 内完成 |
 | `tg folder-order <文件夹...>` | 重排文件夹（按想要的顺序全部列出） |
 | `tg accounts [--json]` | 列出账号和默认选择 |
 | `tg use <标签>` | 核对身份并设为默认账号 |
