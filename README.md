@@ -2,7 +2,7 @@
 
 Connect your AI agent to Telegram through MCP or the Telegram Skill. Ask it to compare unread chats across accounts, check admins, send messages or make a group public. Handle sign-in and two-step verification in a temporary browser page. Run `tg` directly for terminal work and scripts.
 
-[简体中文](README-zh.md) · [MCP](#mcp) · [Skill](#skill) · [CLI reference](#commands) · [Planned work](#planned-work) · [Releases](https://github.com/moeacgx/telegram-agentcli/releases)
+[简体中文](README-zh.md) · [MCP](#mcp) · [Skill](#skill) · [TopicBackup REST API](README-zh.md#topicbackup) · [CLI reference](#commands) · [Planned work](#planned-work) · [Releases](https://github.com/moeacgx/telegram-agentcli/releases)
 
 ## Try asking your agent
 
@@ -14,7 +14,7 @@ Connect your AI agent to Telegram through MCP or the Telegram Skill. Ask it to c
 | Preview a channel transfer to `@example_user` so I can check the recipient. | Shows the channel and recipient for review | MCP / Skill |
 | List my chat folders, including shared folders. | Runs `tg folders` | Skill |
 
-**MCP** exposes 14 tools with configurable scopes. The **Skill** uses the full local command set, including group creation, invitations, folders and media. The **CLI** works in your shell and scripts. All three share account labels and login state.
+**MCP** exposes 20 tools with configurable scopes. The **Skill** uses the full local command set, including group creation, invitations, folders and media. The **CLI** works in your shell and scripts. All three share account labels and login state.
 
 ## Quick start
 
@@ -55,6 +55,8 @@ The default scope is `read`. Add `write` for sending messages and `admin` to man
 | `login` | `telegram_login`, `telegram_login_batch`, `telegram_use_account` |
 | `write` | `telegram_send` |
 | `admin` | `telegram_set_username`, `telegram_set_private`, `telegram_transfer_owner` |
+| `read` / `admin` | `telegram_folder_preview` |
+| `admin` | `telegram_folder_share`, `telegram_folder_links`, `telegram_folder_link_edit`, `telegram_folder_link_revoke`, `telegram_folder_join` |
 | `read`, `login` or `admin` | `telegram_task_status` |
 | `login` for sign-in, `admin` for transfers | `telegram_task_cancel` |
 
@@ -284,6 +286,12 @@ Use a different label if an environment variable pins the current session.
 | `tg privacy set <key> all\|contacts\|nobody` | Change a privacy setting; `--allow USER` / `--deny USER` refine it |
 | `tg block <user>` / `tg unblock <user>` / `tg blocked` | Block management |
 | `tg folders` | List regular and shared chat folders |
+| `tg folder-share <folder> [--title <title>] [--chat <chat>]…` | [文件夹分享链接](README-zh.md#文件夹分享链接) |
+| `tg folder-links <folder>` | `telegram_folder_links` |
+| `tg folder-link-edit <folder> <link> [--title <title>] [--chat <chat>]…` | `telegram_folder_link_edit` |
+| `tg folder-link-revoke <folder> <link>` | `telegram_folder_link_revoke` |
+| `tg folder-preview <link>` | `telegram_folder_preview` |
+| `tg folder-join <link> [--chat <chat>]…` | `telegram_folder_join` |
 | `tg folder-create <name> --chat <c>...` | Create a folder with chats |
 | `tg folder-assign <folder> <chat...>` | Add chats to a folder |
 | `tg folder-del <folder>` | Delete a folder |

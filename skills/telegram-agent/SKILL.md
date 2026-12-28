@@ -1,6 +1,6 @@
 ---
 name: telegram-agent
-description: 用 telegram-agentcli 管理多个 Telegram 账号。可从标签清单批量添加账号、按账号名执行任务、切换默认账号、并行查询、网页登录、收发消息、管理公开用户名和私密状态、转让群组或频道。
+description: 用 telegram-agentcli 管理多个 Telegram 账号。支持批量登录、按标签切换账号、并行查询、收发消息、管理文件夹分享链接、预览和加入共享文件夹、管理公开用户名和私密状态、转让群组或频道。
 ---
 
 # Telegram 账号管理
@@ -58,6 +58,25 @@ python <技能目录>/scripts/telegram.py login-batch --retry <task_id>
 按 items 和 summary 分别汇报成功、失败、重复、跳过和未完成的标签。partial 表示部分失败。
 只有单项 completed 才代表该标签登录成功。按用户要求重试时，用已结束批次的编号创建新任务，
 仅处理失败和未完成项。遇到 unknown 先复查原任务。批量登录保留已有绑定和默认选择。
+
+## 文件夹分享链接
+
+对 t.me/addlist/… 链接先执行 folder-preview，按会话 ID、名称和添加状态列出内容。
+只查看内容时到此结束。明确要求加入时执行 folder-join，指定部分会话时逐个传 --chat 和预览中的 ID。
+省略 --chat 会添加全部缺少的会话。每一步都使用同一个账号。
+
+~~~sh
+python <技能目录>/scripts/telegram.py --account 工作号 folder-preview <链接> --json
+python <技能目录>/scripts/telegram.py --account 工作号 folder-join <链接> --chat <会话ID> --json
+python <技能目录>/scripts/telegram.py --account 工作号 folder-share 读者交流 --title 读者群 --json
+python <技能目录>/scripts/telegram.py --account 工作号 folder-links 读者交流 --json
+python <技能目录>/scripts/telegram.py --account 工作号 folder-link-edit 读者交流 <链接> --chat <会话ID> --json
+python <技能目录>/scripts/telegram.py --account 工作号 folder-link-revoke 读者交流 <链接> --json
+~~~
+
+查已有链接用 folder-links。新建时 folder-share 默认包含所有可分享的群组和频道，
+可重复传 --chat 限定范围。返回 url 时一并说明跳过的会话。文件夹重名时使用 folders 给出的 ID。
+修改或撤销前核对原链接。修改范围时传入希望保留的完整会话列表，改标题时仅传 --title。
 
 ## 会话和管理
 

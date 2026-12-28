@@ -1,4 +1,4 @@
 interface:
   display_name: "Telegram 账号管理"
-  short_description: "批量添加或切换 Telegram 账号，并行查询会话，管理频道和群组"
+  short_description: "切换 Telegram 账号，管理频道、群组和文件夹分享链接"
   default_prompt: "使用 $telegram-agent 核对当前 Telegram 账号和会话，在需要我验证时提供临时网页链接。"
