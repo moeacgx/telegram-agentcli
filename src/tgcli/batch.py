@@ -135,10 +135,14 @@ class BatchFlow:
         failed = counts.get("failed", 0)
         done = counts.get("completed", 0)
         skipped = counts["total"] - done - failed
-        if failed:
-            status = "partial" if done else "failed"
+        if failed and done:
+            status = "partial"
+        elif failed:
+            status = "failed"
+        elif done:
+            status = "completed"
         else:
-            status = "completed" if done else "skipped"
+            status = "skipped"
         self.finish(status, f"已登录 {done} 个，跳过 {skipped} 个，失败 {failed} 个。")
 
     async def close(self):
