@@ -315,9 +315,13 @@ async def cmd_folder_rm(args) -> None:
         if not removed:
             raise TgError("none of the given chats are in that folder")
         # 没有自动分类规则时，至少保留一个普通或置顶会话。
-        if not kept and not pinned and not any(
-            getattr(filt, f, False)
-            for f in ("contacts", "non_contacts", "groups", "broadcasts", "bots")
+        if (
+            not kept
+            and not pinned
+            and not any(
+                getattr(filt, f, False)
+                for f in ("contacts", "non_contacts", "groups", "broadcasts", "bots")
+            )
         ):
             raise TgError("文件夹至少需要保留一个会话。")
         filt.include_peers = kept
