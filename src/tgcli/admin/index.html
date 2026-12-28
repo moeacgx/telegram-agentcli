@@ -5,6 +5,7 @@
   <meta name="viewport" content="width=device-width,initial-scale=1">
   <title>管理员验证 · telegram-agentcli</title>
   <link rel="stylesheet" href="/page.css">
+  <script src="/batch.js" defer></script>
   <script src="/page.js" defer></script>
 </head>
 <body>
@@ -14,6 +15,35 @@
       <p id="account">管理员验证</p>
       <h1 id="title">正在核对链接…</h1>
       <p id="hint"></p>
+      <div id="batch-import" hidden>
+        <label for="batch-count">账号数量（1–50）</label>
+        <div class="batch-count">
+          <input id="batch-count" type="number" min="1" max="50" value="1" required inputmode="numeric">
+          <button id="generate-labels" class="primary">自动命名</button>
+        </div>
+        <p>从「账号-001」开始编号，跳过已占用的名称。登录前可以改名。</p>
+        <p class="batch-divider">或使用自己的标签</p>
+        <button id="drop" type="button">
+          <b>拖放 ZIP 或 TXT 到这里</b>
+          <span>点击从本机选择文件</span>
+        </button>
+        <input id="manifest" type="file" accept=".txt,.zip" hidden>
+        <input id="folder" type="file" webkitdirectory multiple hidden>
+        <div class="file-actions">
+          <button id="browse-folder">选择文件夹</button>
+          <button id="remove-file" hidden>移除文件</button>
+        </div>
+        <p id="filename"></p>
+        <p>ZIP 或文件夹根目录仅放 accounts.txt，使用 UTF-8，每行一个标签。文件在浏览器本地读取，只提交下方标签。</p>
+        <label for="labels">账号标签 · 最多 50 个</label>
+        <textarea id="labels" rows="4" maxlength="16384" placeholder="工作号&#10;个人号" spellcheck="false"></textarea>
+        <button id="load-labels" class="primary">检查标签</button>
+      </div>
+      <div id="batch-list" hidden>
+        <p id="counts"></p>
+        <div id="items"></div>
+        <button data-action="finish" class="primary" hidden>结束批次</button>
+      </div>
       <div id="choices" hidden>
         <button data-action="qr"><b>扫码登录</b><span>在已登录的手机上打开 Telegram 扫码</span></button>
         <button data-action="phone"><b>手机号登录</b><span>输入国际区号和手机号，接收登录验证码</span></button>
@@ -27,6 +57,7 @@
       <p role="alert" id="error"></p>
       <footer>
         <button data-action="back" hidden>更换登录方式</button>
+        <button data-action="list" hidden>返回批次</button>
         <button data-action="cancel" hidden>取消操作</button>
       </footer>
     </section>

@@ -31,6 +31,10 @@ _INSTRUCTIONS = (
     "明确要求切换默认账号时才用 telegram_use_account。不同账号可并行，逐个标明结果。"
     "账号记录含 error 时单独报告，其他已确认的账号可继续。无法唯一确认时询问用户。"
     "只有用户明确同意替换身份时才同时指定 account 和 replace_account=true。"
+    "批量添加用 telegram_login_batch。只给出数量时传 count 自动命名，无需逐个询问标签。"
+    "数量和标签都未指定时让管理员在网页选择数量或导入清单。"
+    "批次按 items 汇报各账号状态，partial 表示部分失败，跳过项不算登录成功。"
+    "重试已结束批次用新 request_id 和原 retry_task_id。"
     "权限由 TG_MCP_SCOPES / --scopes 控制"
     "（read、write、admin、login，默认 read）。"
     "写入、登录和切换需唯一 request_id，取消使用 task_id。"
@@ -108,6 +112,8 @@ async def _idempotent(
     # 省略账号的重试直接查首次绑定，即使默认账号已切换或原会话已退出。
     key = _IMPLICIT_REQUESTS.get(rid) if account is None else None
     session = None
+    if key is None and tool == "telegram_login_batch":
+        key = ("", "login_batch", rid)
     if key is None:
         label = config.select_account(account)
         if tool != "telegram_login":
@@ -137,7 +143,8 @@ async def _idempotent(
         _IMPLICIT_REQUESTS[rid] = key
     try:
         result = await call(key[0], session)
-        result["account"] = key[0]
+        if key[0]:
+            result["account"] = key[0]
     except asyncio.CancelledError:
         future.set_result((None, "请求中断，请先核对执行结果。"))
         raise
@@ -502,6 +509,31 @@ async def telegram_login(
 
 
 @mcp.tool()
+async def telegram_login_batch(
+    request_id: str,
+    labels: list[str] | None = None,
+    retry_task_id: str | None = None,
+    count: int | None = None,
+) -> dict[str, Any]:
+    """批量添加账号，需要 login 权限。返回一次性网页链接和 task_id。
+
+    用 count 自动分配 1 到 50 个标签，或用 labels 指定名称。两者省略时可在网页操作。
+    管理员逐个扫码或用手机号登录。重试已结束批次时只传 retry_task_id 和新的
+    request_id。查询 telegram_task_status 的 items 和 summary 核对每个账号。
+    """
+    _require_scope("login")
+    rid = _request_id(request_id)
+
+    async def start_batch(label, session):
+        from .web import launch_batch
+
+        return await launch_batch(labels or [], retry_task_id, count=count)
+
+    params = {"labels": labels or [], "retry_task_id": retry_task_id, "count": count}
+    return await _idempotent(None, rid, "telegram_login_batch", params, start_batch)
+
+
+@mcp.tool()
 async def telegram_task_status(task_id: str) -> dict[str, Any]:
     """查询网页登录/转让任务状态；需要 read、login 或 admin 权限。"""
     _require_scope("read", "login", "admin")
@@ -520,7 +552,7 @@ async def telegram_task_cancel(task_id: str) -> dict[str, Any]:
     _require_scope("login", "admin")
     with _guard():
         task = await task_status(task_id)
-        _require_scope("login" if task["operation"] == "login" else "admin")
+        _require_scope("login" if task["operation"] in {"login", "login_batch"} else "admin")
         return await cancel_task(task_id)
 
 

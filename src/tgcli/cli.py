@@ -56,6 +56,14 @@ def build_parser() -> argparse.ArgumentParser:
         help="phone login instead of QR; optionally pass the number",
     )
     sp.set_defaults(func=auth.cmd_login)
+    batch = sub.add_parser("login-batch", help="批量添加账号，打开管理员网页逐个授权")
+    batch.add_argument("labels", nargs="*", help="可选账号标签，留空时可在网页按数量自动命名")
+    source = batch.add_mutually_exclusive_group()
+    source.add_argument("--count", type=int, help="自动生成指定数量的账号标签（1 到 50）")
+    source.add_argument("--file", help="UTF-8 标签文本或含 accounts.txt 的 ZIP")
+    source.add_argument("--retry", metavar="TASK_ID", help="重试已结束批次的失败和未完成项")
+    batch.add_argument("--json", action="store_true", help="输出任务 JSON（默认）")
+    batch.set_defaults(func=auth.cmd_login_batch)
     status = sub.add_parser("task-status", parents=[common], help="查询临时网页操作结果")
     status.add_argument("task_id")
     status.set_defaults(func=auth.cmd_task_status)
@@ -83,7 +91,7 @@ def build_parser() -> argparse.ArgumentParser:
 def main(argv=None) -> int:
     args = build_parser().parse_args(argv)
     try:
-        if args.cmd not in {"accounts", "use", "task-status", "task-cancel"}:
+        if args.cmd not in {"accounts", "use", "task-status", "task-cancel", "login-batch"}:
             if args.cmd == "login" and args.replace_account and args.account is None:
                 raise TgError("替换身份时请用 --account 指明要替换的账号标签。")
             if args.cmd == "chats" and args.account and "," in args.account:

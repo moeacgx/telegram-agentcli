@@ -38,7 +38,9 @@ class WebFlow:
 
     async def close(self):
         if self.scanner:
-            self.scanner.cancel()
+            # 手机已经确认扫码时，等待身份核对和会话保存完成。
+            if self.view["step"] != "saving":
+                self.scanner.cancel()
             with suppress(asyncio.CancelledError):
                 await self.scanner
             self.scanner = None
@@ -53,9 +55,23 @@ class WebFlow:
 
     async def save_login(self):
         user = await self.client.get_me()
-        config.save_login(
-            self.account, StringSession.save(self.client.session), user, self.snapshot
-        )
+        try:
+            config.save_login(
+                self.account, StringSession.save(self.client.session), user, self.snapshot
+            )
+        except (TgError, OSError) as exc:
+            if not self.snapshot.get("batch"):
+                raise
+            # 仅登出这次新建但未保存的会话，保留原有账号。
+            revoked = False
+            with suppress(Exception):
+                revoked = await asyncio.wait_for(self.client.log_out(), timeout=10)
+            message = str(exc) if isinstance(exc, TgError) else "账号保存失败。"
+            if not revoked:
+                message += "请在 Telegram 设备管理中核对本次登录。"
+            status = "duplicate" if isinstance(exc, config.DuplicateAccount) else "failed"
+            self.finish(status, message)
+            return
         self.finish("completed", f"账号 {self.account} 已登录，Telegram ID {user.id}。")
 
     async def scan(self, qr):
@@ -67,7 +83,8 @@ class WebFlow:
                 except asyncio.TimeoutError:
                     await qr.recreate()
                 else:
-                    await self.save_login()
+                    self.view = {"step": "saving"}
+                    await asyncio.wait_for(self.save_login(), timeout=45)
                     return
         except errors.SessionPasswordNeededError:
             self.view = {"step": "secret"}

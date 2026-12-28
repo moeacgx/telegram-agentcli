@@ -4,7 +4,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "telegram-agentcli"
-version = "0.7.0"
+version = "0.8.0"
 description = "Manage Telegram accounts, groups and channels with MCP, an agent skill or the tg CLI"
 readme = "README.md"
 license = "Apache-2.0"

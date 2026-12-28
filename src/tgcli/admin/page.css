@@ -33,10 +33,28 @@ b { display: block; font-size: 16px; }
 #choices span, aside { font-size: 14px; color: #516478; }
 form { margin-top: 20px; }
 input { margin: 6px 0 16px; font-size: 16px; }
-#submit { background: #066899; border-color: #066899; color: white; font-weight: 600; }
-#submit:hover { background: #045883; }
+#submit, .primary { background: #066899; border-color: #066899; color: white; font-weight: 600; }
+#submit:hover, .primary:hover { background: #045883; }
 #qr { display: block; width: min(100%, 262px); height: auto; margin: 10px auto; }
 footer button { width: auto; border: 0; color: #075886; padding: 6px 0; margin-top: 18px; }
 [data-action="cancel"] { color: #96502e; margin-left: auto; }
 #error { color: #ab3626; }
 aside { padding: 16px 6px; }
+#drop { background: #f5fbff; border: 1px dashed #609cc1; color: #075886; padding: 24px 8px; }
+#drop.dragging { background: #dcf1ff; border-style: solid; }
+#batch-import p, #drop span, #items p, #counts { font-size: 14px; }
+#batch-import label { display: block; margin-top: 18px; font-weight: 600; }
+.batch-count { display: grid; grid-template-columns: 1fr 1.4fr; gap: 10px; margin-top: 6px; }
+#batch-count { margin: 0; min-width: 0; }
+.batch-divider { display: flex; align-items: center; gap: 10px; margin: 20px 0 14px; }
+.batch-divider::before, .batch-divider::after { content: ''; flex: 1; border-top: 1px solid #dce4ee; }
+#labels { width: 100%; resize: vertical; border: 1px solid #cdd8e5; border-radius: 10px; padding: 10px; margin: 6px 0 12px; font: inherit; }
+.file-actions, .item-actions { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 8px; }
+.file-actions button, .item-actions button { width: auto; font-size: 14px; padding: 5px 12px; color: #075886; }
+#items article { padding: 14px 0; border-top: 1px solid #dce4ee; overflow-wrap: anywhere; }
+#items p { margin: 4px 0; }
+#items input { margin: 8px 0 0; padding: 6px 10px; }
+#items .failed, #items .conflict { color: #ab3626; }
+#items .completed { color: #176649; }
+footer { flex-wrap: wrap; }
+@media (max-width: 460px) { footer button { font-size: 14px; } }

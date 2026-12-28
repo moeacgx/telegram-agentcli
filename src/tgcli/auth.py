@@ -134,6 +134,18 @@ async def cmd_login(args) -> None:
         await _qr_login(args)
 
 
+async def cmd_login_batch(args) -> None:
+    from .batch import read_labels
+    from .web import launch_batch
+
+    if args.account is not None:
+        raise TgError("批量登录请直接提供标签列表，不能指定 --account。")
+    if args.labels and args.file is not None:
+        raise TgError("标签列表和 --file 只能选择一种。")
+    labels = read_labels(args.file) if args.file is not None else args.labels
+    print(json_pp(await launch_batch(labels, args.retry, count=args.count)))
+
+
 async def cmd_task_status(args) -> None:
     from .web import task_status
 

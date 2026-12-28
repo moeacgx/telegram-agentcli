@@ -4,7 +4,7 @@ const input = get('value');
 const back = document.querySelector('[data-action="back"]');
 const cancel = document.querySelector('[data-action="cancel"]');
 const ticket = location.hash.slice(1);
-const TERMINAL = ['completed', 'cancelled', 'failed', 'unknown', 'expired'];
+const TERMINAL = ['completed', 'partial', 'skipped', 'cancelled', 'failed', 'unknown', 'expired'];
 const STORAGE = 'tg-web:';
 let session = '';
 let taskId = '';
@@ -15,8 +15,14 @@ let poll;
 let deadline = 0;
 let timer = null;
 let currentStep = '';
+let revision = null;
 
 const steps = {
+  import: ['批量添加账号', '填写数量即可自动命名，然后逐个扫码或用手机号登录。'],
+  batch: ['逐个授权账号', '核对标签后选择登录。每个账号都需要扫码或手机号验证。'],
+  partial: ['部分账号登录失败'],
+  skipped: ['本批次全部跳过'],
+  saving: ['正在保存账号', '已收到扫码确认，正在核对 Telegram 身份。'],
   choose: ['登录 Telegram', '选择一种方式，在这台设备上登录账号。'],
   qr: ['扫码登录', '在手机 Telegram 的「设置 → 设备」中选择连接桌面设备。二维码过期后会自动刷新。'],
   phone: ['手机号登录', '请输入带国际区号的手机号，例如 +65 12345678。', '手机号码', 'tel', '获取验证码'],
@@ -68,10 +74,18 @@ function queuePoll(delay) {
 function render(data) {
   const {step, target} = data;
   const [title, hint, label, type, submit] = steps[step];
-  const changed = step !== currentStep;
+  const changed = step !== currentStep || data.revision !== revision;
   currentStep = step;
+  revision = data.revision;
 
-  get('title').textContent = title;
+  batchPage.render(data);
+  if (data.batch) {
+    get('account').textContent = data.account ? '批量登录 · ' + data.account : '批量登录';
+    cancel.textContent = '取消批次';
+  } else if (data.account) {
+    get('account').textContent = '管理员验证 · ' + data.account;
+  }
+  get('title').textContent = data.batch && step === 'completed' ? '批次已结束' : title;
   get('hint').textContent = data.message === title + '。' ? '' : data.message || hint || '';
   if (step === 'transfer') {
     const handle = target.username ? ' @' + target.username : '';
@@ -99,7 +113,7 @@ function render(data) {
     if (changed || data.error) input.focus();
   }
   back.hidden = !['phone', 'code', 'qr'].includes(step);
-  cancel.hidden = TERMINAL.includes(step);
+  cancel.hidden = TERMINAL.includes(step) || step === 'saving';
   if (TERMINAL.includes(step)) {
     clearTimeout(poll);
     clearInterval(timer);
@@ -125,18 +139,21 @@ function countdown() {
   get('timer').textContent = '剩余 ' + Math.floor(remaining / 60) + ':' + String(remaining % 60).padStart(2, '0');
 }
 
-async function send(action) {
+async function send(action, payload = '') {
   if (busy) {
     // 轮询期间用户触发提交等操作时排队，提交进行中不接受新的操作。
-    if (action !== 'poll' && action !== 'open' && activeAction === 'poll') queued = action;
+    if (action !== 'poll' && action !== 'open' && activeAction === 'poll') {
+      queued = {action, payload, step: currentStep, revision};
+    }
     return;
   }
   busy = true;
   activeAction = action;
   clearTimeout(poll);
-  const value = action === 'submit' ? input.value : '';
+  const value = action === 'submit' ? input.value : payload;
   if (action === 'submit') input.value = '';
   if (action !== 'poll') {
+    get('error').textContent = '';
     document.querySelectorAll('button').forEach(button => { button.disabled = true; });
   }
   try {
@@ -152,10 +169,10 @@ async function send(action) {
     const response = await fetch('/action', {
       method: 'POST', cache: 'no-store', redirect: 'error',
       headers: {'Content-Type': 'application/json', Authorization: 'Bearer ' + token},
-      body: JSON.stringify({action, value})
+      body: JSON.stringify({action, value, step: currentStep, revision})
     });
     if (response.status === 409) {
-      get('error').textContent = '正在提交，请稍候，不要重复操作。';
+      get('error').textContent = '操作进行中或页面状态已更新，请稍候并核对当前账号。';
       return;
     }
     if (response.status >= 500) {
@@ -180,7 +197,6 @@ async function send(action) {
     } else if (data.task_id) {
       taskId = data.task_id;
     }
-    if (data.account) get('account').textContent = '管理员验证 · ' + data.account;
     render(data);
   } catch {
     render({step: 'unknown', message: '网页连接已断开，请先回到原会话查询任务结果。'});
@@ -188,10 +204,11 @@ async function send(action) {
     busy = false;
     activeAction = '';
     document.querySelectorAll('button').forEach(button => { button.disabled = false; });
-    if (queued && !TERMINAL.includes(currentStep)) {
+    const stillCurrent = queued && queued.step === currentStep && queued.revision === revision;
+    if (stillCurrent && !TERMINAL.includes(currentStep)) {
       const next = queued;
       queued = '';
-      send(next);
+      send(next.action, next.payload);
     } else {
       queued = '';
       countdown();

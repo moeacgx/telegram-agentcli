@@ -21,10 +21,12 @@ from telethon import errors
 
 from . import config
 from .auth import prepare_login
+from .batch import MAX_LABELS, BatchFlow, automatic_labels, normalize_labels, retry_labels
 from .output import RetryableInputError, TgError
 from .webflow import WebFlow
 
 TTL = 300
+BATCH_TTL = 1800
 HEARTBEAT_INTERVAL = 5
 HEARTBEAT_TIMEOUT = 60
 STATUS_DIR = config.STATE_DIR / "tasks"
@@ -85,6 +87,23 @@ async def launch(
         "session": session,
         "snapshot": snapshot,
     }
+    return await asyncio.to_thread(_spawn, params)
+
+
+async def launch_batch(
+    labels: list[str], retry_task_id: str | None = None, *, count: int | None = None
+) -> dict:
+    config.require_credentials()
+    if count is not None:
+        if labels or retry_task_id is not None:
+            raise TgError("按数量自动命名时，请省略标签列表和重试编号。")
+        if type(count) is not int or not 1 <= count <= MAX_LABELS:
+            raise TgError(f"账号数量应为 1 到 {MAX_LABELS} 之间的整数。")
+    if retry_task_id is not None:
+        if labels:
+            raise TgError("重试原批次时不能同时指定新标签。")
+        labels = retry_labels(_read_task(retry_task_id))
+    params = {"labels": normalize_labels(labels) if labels else [], "count": count}
     return await asyncio.to_thread(_spawn, params)
 
 
@@ -151,6 +170,7 @@ async def cancel_task(task_id: str) -> dict:
 class AdminPage:
     def __init__(self, flow, origin):
         self.flow = flow
+        self.batch = isinstance(flow, BatchFlow)
         self.origin = origin
         self.task_id = secrets.token_hex(16)
         self.ticket = secrets.token_urlsafe(32)
@@ -162,30 +182,51 @@ class AdminPage:
 
     @property
     def account(self):
+        if self.batch:
+            return self.flow.active["account"] if self.flow.active else None
         return self.flow.account or "default"
 
     def record(self, status, message=""):
         # 状态文件只保存任务编号、账号、时间、类型和结果，不包含链接或验证数据。
         result = {
             "task_id": self.task_id,
-            "account": self.account,
-            "operation": "transfer" if self.flow.chat else "login",
             "expires_at": self.expires,
             "status": status,
         }
+        if self.batch:
+            result.update(operation="login_batch", **self.flow.progress())
+        else:
+            result.update(account=self.account, operation="transfer" if self.flow.chat else "login")
         if message:
             result["message"] = message
         path = STATUS_DIR / self.task_id
-        temp = path.with_suffix(".tmp")
-        temp.write_text(json.dumps(result, ensure_ascii=False), encoding="utf-8")
-        temp.replace(path)
+        config.write_atomic(path, json.dumps(result, ensure_ascii=False))
         return result
+
+    def generate(self, count):
+        # 跨进程锁覆盖读取和登记，避免两个同时创建的批次分到相同的标签。
+        with config.batch_lock():
+            reserved = set()
+            for path in STATUS_DIR.iterdir():
+                if not re.fullmatch(r"[0-9a-f]{32}", path.name):
+                    continue
+                try:
+                    task = _read_task(path.name)
+                except (TgError, ValueError, KeyError):
+                    continue
+                if task.get("operation") != "login_batch":
+                    continue
+                if task["status"] in {"pending", "processing"}:
+                    reserved.update(row["account"] for row in task["items"])
+            self.flow.load(automatic_labels(count, reserved))
+            return self.record("pending")
 
     async def asset(self, request):
         name = request.url.path.strip("/") or "index.html"
         content_type = {
             "index.html": "text/html",
             "page.js": "text/javascript",
+            "batch.js": "text/javascript",
             "page.css": "text/css",
         }
         if name not in content_type:
@@ -202,7 +243,7 @@ class AdminPage:
         raw = bytearray()
         async for chunk in request.stream():
             raw.extend(chunk)
-            if len(raw) > 8192:
+            if len(raw) > (32768 if self.batch else 8192):
                 return Response(status_code=413)
         try:
             data = json.loads(raw)
@@ -228,11 +269,18 @@ class AdminPage:
                 return Response(status_code=403)
             if action == "submit" and generation != self.generation:
                 return Response(status_code=409)
+            if self.batch and action not in {"open", "poll"}:
+                stale = data.get("revision") != self.flow.revision
+                if stale or data.get("step") != self.flow.view["step"]:
+                    return Response(status_code=409)
             extra = {}
             if first:
                 self.browser = secrets.token_urlsafe(32)
                 self.ticket = None
                 extra["session"] = self.browser
+                if self.batch:
+                    self.expires = int(time.time()) + BATCH_TTL
+            revision = self.flow.revision if self.batch else None
             submitting = action == "submit"
             if submitting:
                 self.processing = True
@@ -240,7 +288,12 @@ class AdminPage:
                 # 最终提交先持久化 processing，期间不能被误报为过期。
                 self.record("processing", "正在提交，请勿重复操作。")
             try:
-                await self.flow.apply(action, value)
+                if self.batch and action == "generate" and not self.flow.items:
+                    if not re.fullmatch(r"[0-9]{1,2}", value) or not 1 <= int(value) <= MAX_LABELS:
+                        raise RetryableInputError(f"请填写 1 到 {MAX_LABELS} 之间的整数。")
+                    self.generate(int(value))
+                else:
+                    await self.flow.apply(action, value)
             except RetryableInputError as exc:
                 extra["error"] = str(exc)
             except TgError as exc:
@@ -259,9 +312,15 @@ class AdminPage:
                     self.flow.finish("failed", "连接或保存失败，请核对实际状态后再操作。")
             finally:
                 self.processing = False
-                if submitting and not self.flow.finished.is_set():
+                changed = self.batch and (first or revision != self.flow.revision)
+                if action == "generate":
+                    # 自动命名已经在分配锁内持久化。
+                    changed = False
+                if (submitting or changed) and not self.flow.finished.is_set():
                     # 可重填或进入下一步骤时恢复等待，便于继续操作。
                     self.record("pending")
+            if self.batch:
+                extra["revision"] = self.flow.revision
             return JSONResponse(
                 {
                     **self.flow.view,
@@ -313,20 +372,33 @@ async def serve(params):
         sock.bind(("127.0.0.1", port))
         sock.listen()
         origin = public or f"http://127.0.0.1:{sock.getsockname()[1]}"
-        flow = WebFlow(**params)
+        count = params.pop("count", None)
+        flow = BatchFlow(**params) if "labels" in params else WebFlow(**params)
         page = AdminPage(flow, origin)
+        result = page.generate(count) if count is not None else page.record("pending")
         settings = uvicorn.Config(
             page.app(), access_log=False, log_level="critical", proxy_headers=False, lifespan="off"
         )
         server = uvicorn.Server(settings)
         running = asyncio.create_task(server.serve(sockets=[sock]))
-        result = page.record("pending")
         announce({**result, "url": f"{origin}/#{page.ticket}"})
         cancel_marker = STATUS_DIR / f"{page.task_id}.cancel"
 
         async def watch_task():
             next_heartbeat = 0
+            saving = False
             while not flow.finished.is_set():
+                login = flow.login if page.batch else flow
+                if login and login.view["step"] == "saving" and not saving:
+                    page.record("processing", "已收到扫码确认，正在保存账号。")
+                    saving = True
+                elif not login or login.view["step"] != "saving":
+                    saving = False
+                if page.batch and flow.login and flow.login.finished.is_set():
+                    async with page.lock:
+                        await flow.collect()
+                        if not flow.finished.is_set():
+                            page.record("pending")
                 if page.processing and time.monotonic() >= next_heartbeat:
                     # 提交可跨过链接有效期，更新状态文件时间供其他进程判断存活。
                     os.utime(STATUS_DIR / page.task_id, None)
@@ -347,13 +419,16 @@ async def serve(params):
 
         watcher = asyncio.create_task(watch_task())
         try:
-            await asyncio.wait_for(flow.finished.wait(), timeout=TTL)
-        except asyncio.TimeoutError:
-            async with page.lock:
-                if not flow.finished.is_set():
-                    await flow.close()
-                    if not flow.finished.is_set():
-                        flow.finish("expired", "链接已过期。")
+            # 首次打开批次后有效期延长，刷新不会再次续期。
+            while not flow.finished.is_set():
+                try:
+                    await asyncio.wait_for(flow.finished.wait(), timeout=page.expires - time.time())
+                except asyncio.TimeoutError:
+                    async with page.lock:
+                        if not flow.finished.is_set() and time.time() >= page.expires:
+                            await flow.close()
+                            if not flow.finished.is_set():
+                                flow.finish("expired", "链接已过期。")
         finally:
             watcher.cancel()
             with suppress(asyncio.CancelledError):

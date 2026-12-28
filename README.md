@@ -14,7 +14,7 @@ Connect your AI agent to Telegram through MCP or the Telegram Skill. Ask it to c
 | Preview a channel transfer to `@example_user` so I can check the recipient. | Shows the channel and recipient for review | MCP / Skill |
 | List my chat folders, including shared folders. | Runs `tg folders` | Skill |
 
-**MCP** exposes 13 tools with configurable scopes. The **Skill** uses the full local command set, including group creation, invitations, folders and media. The **CLI** works in your shell and scripts. All three share account labels and login state.
+**MCP** exposes 14 tools with configurable scopes. The **Skill** uses the full local command set, including group creation, invitations, folders and media. The **CLI** works in your shell and scripts. All three share account labels and login state.
 
 ## Quick start
 
@@ -52,7 +52,7 @@ The default scope is `read`. Add `write` for sending messages and `admin` to man
 | --- | --- |
 | Account and permission lookup | `telegram_accounts`, `telegram_context` |
 | `read` | `telegram_chats`, `telegram_history`, `telegram_admins` |
-| `login` | `telegram_login`, `telegram_use_account` |
+| `login` | `telegram_login`, `telegram_login_batch`, `telegram_use_account` |
 | `write` | `telegram_send` |
 | `admin` | `telegram_set_username`, `telegram_set_private`, `telegram_transfer_owner` |
 | `read`, `login` or `admin` | `telegram_task_status` |
@@ -112,7 +112,7 @@ ownership confirmation. Refreshing the same tab resumes the operation. Poll
 `telegram_task_status` with `task_id` until a terminal result. Only pending
 requests can be cancelled. Wait for processing requests to finish.
 If the result is `unknown`, check the original task ID and verify the outcome
-in Telegram before resubmitting. The Skill waits up to ten minutes.
+in Telegram before resubmitting. The Skill waits up to ten minutes (36 minutes for `login-batch`).
 
 Each link is single-use and expires after five minutes. Local tasks use
 independent loopback ports. HTTPS reverse proxy mode uses a single fixed port
@@ -143,6 +143,17 @@ To deliberately bind an existing label to another Telegram ID, use
 `replace_account=true` to `telegram_login`.
 
 ## CLI login
+
+[批量添加账号](README-zh.md#批量添加账号) · `telegram_login_batch` · `accounts.txt` (UTF-8)
+
+~~~sh
+tg login-batch
+tg login-batch --count 10
+tg login-batch work personal
+tg login-batch --file accounts.zip
+tg task-status <task_id>
+tg login-batch --retry <task_id>
+~~~
 
 ```bash
 tg login --qr      # scan the QR with your phone (Settings → Devices → Link Desktop Device)
@@ -185,6 +196,7 @@ Use a different label if an environment variable pins the current session.
 |---|---|
 | `tg me` | Show your account info |
 | `tg login --web` | Open a temporary login session for QR or phone login |
+| `tg login-batch [labels ...]` | `--count 10` / `--file accounts.txt` / `--file accounts.zip` / `--retry <task_id>` |
 | `tg task-status <task_id>` | Check web login or transfer status |
 | `tg task-cancel <task_id>` | Cancel a pending web task |
 | `tg chats [keyword]` | List dialogs; `-t user/group/channel`, `-u` unread, `--archived` |

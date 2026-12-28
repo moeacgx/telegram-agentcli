@@ -8,13 +8,14 @@
 
 | 发给 Agent 的指令 | 预期操作 | 入口 |
 | --- | --- | --- |
+| 帮我添加 10 个账号，自动命名，给我一个网页逐个扫码。 | 创建登录批次，按标签汇报进度 | MCP / Skill |
 | 用工作号和个人号分别查未读，按账号汇总。 | 并行查询，各自返回结果 | MCP / Skill |
 | 用工作号查看「读者交流」最近 20 条消息，列出还需要回复的问题。 | 读取历史，由 Agent 整理 | MCP / Skill |
 | 用工作号把群组设为公开，用户名用 `@example_group`，把链接给我。 | 核对会话 ID，设置用户名并返回链接 | MCP / Skill |
 | 预览把频道转给 `@example_user`，让我先核对接收人。 | 仅预览当前频道和接收人 | MCP / Skill |
 | 列出我的聊天文件夹，包括共享文件夹。 | 调用 `tg folders` | Skill |
 
-**MCP** 提供 13 个工具，适合需要按权限开放操作的客户端。**Skill** 通过本机 `tg` 调用完整命令表，覆盖建群、邀请成员、文件夹和媒体操作。**CLI** 可直接用于终端和脚本。三种入口共用账号标签和登录状态。
+**MCP** 提供 14 个工具，适合需要按权限开放操作的客户端。**Skill** 通过本机 `tg` 调用完整命令表，覆盖建群、邀请成员、文件夹和媒体操作。**CLI** 可直接用于终端和脚本。三种入口共用账号标签和登录状态。
 
 ## 快速开始
 
@@ -52,7 +53,7 @@ tg login --account 工作号 --web
 | --- | --- |
 | 账号和权限查询 | `telegram_accounts`、`telegram_context` |
 | `read` | `telegram_chats`、`telegram_history`、`telegram_admins` |
-| `login` | `telegram_login`、`telegram_use_account` |
+| `login` | `telegram_login`、`telegram_login_batch`、`telegram_use_account` |
 | `write` | `telegram_send` |
 | `admin` | `telegram_set_username`、`telegram_set_private`、`telegram_transfer_owner` |
 | `read`、`login` 或 `admin` | `telegram_task_status` |
@@ -108,7 +109,7 @@ sequenceDiagram
 2. 管理员在同一页扫码或用手机号及验证码登录，按需填写两步验证密码。转让时核对会话和接收人后提交。
 3. 同一标签页刷新可以继续操作。用 `telegram_task_status` 查询进度。`pending` 可取消，
    `processing` 表示正在提交，`completed` 表示成功。
-4. 提交中断且超过 60 秒未收到心跳，或 Skill 的 `wait` 等待超时（最长 10 分钟）时，可能返回 `unknown`。
+4. 提交中断且超过 60 秒未收到心跳，或 Skill 的 `wait` 等待超时（普通任务 10 分钟，批量登录 36 分钟）时，可能返回 `unknown`。
    保留 `task_id` 查询最新结果，并核对 Telegram 实际状态，避免重复提交。
 
 本机默认绑定 `127.0.0.1` 的随机端口，不同账号的网页可同时打开。配置远程 HTTPS 入口时，
@@ -140,6 +141,43 @@ tg chats --account 工作号,个人号 -u --json
 `tg login --account 工作号 --replace-account`，或调用 MCP 的 `telegram_login` 并同时传
 `account="工作号"` 和 `replace_account=true`。登录期间标签已被更新时，请先核对最新身份。
 会话别名按账号独立保存。使用默认配置时，`default` 首次修改别名前可读取旧的 `~/.config/tg/aliases.json`。
+
+## 批量添加账号
+
+运行 `tg login-batch`，打开返回的完整链接。5 分钟内首次打开，随后有 30 分钟逐个授权。
+只需填写数量并点击「自动命名」，也可以直接运行 `tg login-batch --count 10`。
+系统从 `账号-001` 开始编号，跳过已有账号、当前默认标签和其他进行中的批次占用的名称。登录前可以改名。
+
+想自定义标签时，网页支持拖放 ZIP 或 TXT、点击选择文件或文件夹，也可以直接粘贴标签。
+文件由浏览器本地读取，核对后只提交标签。每批最多 50 个账号。
+
+将标签写入 UTF-8 的 `accounts.txt`，每行一个，最多 16 KiB。
+使用 ZIP 或文件夹时，根目录只放这一份文件。ZIP 最大 256 KiB，支持未加密的存储或 Deflate 格式。
+
+~~~text
+工作号
+个人号
+~~~
+
+也可以在命令行创建批次，以下前三条命令任选一条。每条都会返回登录网页和任务编号。
+
+~~~sh
+tg login-batch 工作号 个人号
+tg login-batch --file accounts.txt
+tg login-batch --file accounts.zip
+tg task-status <任务编号>
+tg task-cancel <任务编号>
+tg login-batch --retry <已结束的任务编号>
+~~~
+
+标签冲突时可改名、跳过或恢复。点击「登录」后扫码或用手机号授权，按需完成两步验证。
+登录时会核对本地已记录的 Telegram 用户 ID，遇到重复身份自动跳过。旧配置中缺少用户 ID 的会话无法按身份去重。
+各账号成功后立即保存，取消批次会保留已完成项。默认账号选择由 `tg use` 控制。
+
+MCP 使用 `telegram_login_batch`，传入唯一的 `request_id`。用 `count` 自动命名，或用 `labels` 指定标签。
+两者省略时管理员可在网页填写数量或选文件。用 `telegram_task_status` 查看 `items` 和 `summary`。
+单项 `completed` 表示该标签登录成功。批次 `partial` 表示部分失败，`skipped` 表示全部跳过。
+已结束批次可用新的 `request_id` 和原任务编号 `retry_task_id` 重试失败和未完成项。
 
 ## 命令行登录
 
@@ -181,6 +219,7 @@ CLI、MCP 和 Skill 共用配置。需要自定义 API 或代理时，将 `.env.
 |---|---|
 | `tg me` | 查看自己的账号信息 |
 | `tg login --web` | 在临时网页扫码或用手机号登录 |
+| `tg login-batch [标签 ...]` | [批量添加账号](#批量添加账号)，支持 `--count` 自动命名、`--file` 和 `--retry` |
 | `tg task-status <任务编号>` | 查询网页操作结果 |
 | `tg task-cancel <任务编号>` | 取消等待中的网页操作 |
 | `tg chats [关键词]` | 会话列表；`-t user/group/channel`、`-u` 只看未读、`--archived` |

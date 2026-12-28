@@ -5,7 +5,7 @@ import json
 import os
 import re
 import tempfile
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 from pathlib import Path
 
 from dotenv import dotenv_values
@@ -113,10 +113,14 @@ def _account_file(account: str) -> Path:
     return STATE_DIR / "accounts" / f"account-{normalize_account(account)}.json"
 
 
-@contextmanager
 def account_lock(account: str):
     # CLI 和网页可能在不同进程中同时保存。只锁住本地核对和写入，关闭文件即释放。
     path = _account_file(account).with_suffix(".lock")
+    return _file_lock(path, f"账号 {account} 正在更新，请核对后重试。")
+
+
+@contextmanager
+def _file_lock(path: Path, message: str, *, wait: bool = False):
     path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
     with path.open("a+b") as stream:
         try:
@@ -124,14 +128,21 @@ def account_lock(account: str):
                 import msvcrt
 
                 stream.seek(0)
-                msvcrt.locking(stream.fileno(), msvcrt.LK_NBLCK, 1)
+                mode = msvcrt.LK_LOCK if wait else msvcrt.LK_NBLCK
+                msvcrt.locking(stream.fileno(), mode, 1)
             else:
                 import fcntl
 
-                fcntl.flock(stream, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                mode = fcntl.LOCK_EX if wait else fcntl.LOCK_EX | fcntl.LOCK_NB
+                fcntl.flock(stream, mode)
         except OSError as exc:
-            raise TgError(f"账号 {account} 正在更新，请核对后重试。") from exc
+            raise TgError(message) from exc
         yield
+
+
+def batch_lock():
+    # 只在本地分配标签和保存身份时持有，等待其他进程完成同一段操作。
+    return _file_lock(STATE_DIR / "batch.lock", "其他批次正在更新，请稍后重试。", wait=True)
 
 
 def write_atomic(path: Path, text: str) -> None:
@@ -200,6 +211,10 @@ def login_snapshot(account: str) -> dict:
     return snapshot
 
 
+class DuplicateAccount(TgError):
+    """批量登录时发现相同的 Telegram 身份。"""
+
+
 def save_login(account: str, session: str, user, snapshot: dict) -> None:
     if not session or not user:
         raise TgError("无法确认登录身份，请重新登录。")
@@ -210,9 +225,15 @@ def save_login(account: str, session: str, user, snapshot: dict) -> None:
             f"请使用新标签，或确认替换后执行 tg login --account {account} --replace-account。"
         )
     record = {"session": session, "user_id": user.id, "username": user.username}
-    with account_lock(account):
+    # 不同批次可能同时登录同一身份，串行完成去重和写入。
+    identity_lock = batch_lock() if snapshot.get("batch") else nullcontext()
+    with account_lock(account), identity_lock:
         if login_snapshot(account)["version"] != snapshot["version"]:
             raise TgError(f"登录期间账号 {account} 已发生变化，请重新核对后再登录。")
+        if snapshot.get("batch"):
+            for row in list_accounts()["accounts"]:
+                if row.get("user_id") == user.id:
+                    raise DuplicateAccount(f"同一账号已绑定到 {row['account']}，已跳过。")
         write_atomic(_account_file(account), json.dumps(record, ensure_ascii=False))
 
 
