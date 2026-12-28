@@ -9,7 +9,8 @@ import time
 
 
 def wait_for_page(tg, task_id):
-    deadline = time.monotonic() + 600
+    started = time.monotonic()
+    deadline = started + 600
     while (remaining := deadline - time.monotonic()) > 0:
         try:
             result = subprocess.run(
@@ -25,6 +26,9 @@ def wait_for_page(tg, task_id):
         if result.returncode:
             return result.returncode
         task = json.loads(result.stdout)
+        if task.get("operation") == "login_batch":
+            # 预留五分钟打开链接、三十分钟逐个授权和一分钟提交收尾。
+            deadline = started + 2160
         if task["status"] not in {"pending", "processing"}:
             print(json.dumps(task, ensure_ascii=False))
             return 0 if task["status"] == "completed" else 1

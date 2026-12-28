@@ -1,6 +1,6 @@
 ---
 name: telegram-agent
-description: 用 telegram-agentcli 管理多个 Telegram 账号。可按账号名执行任务、切换默认账号、并行查询、网页登录、收发消息、管理公开用户名和私密状态、转让群组或频道。
+description: 用 telegram-agentcli 管理多个 Telegram 账号。可从标签清单批量添加账号、按账号名执行任务、切换默认账号、并行查询、网页登录、收发消息、管理公开用户名和私密状态、转让群组或频道。
 ---
 
 # Telegram 账号管理
@@ -28,7 +28,7 @@ python <技能目录>/scripts/telegram.py chats --account 工作号,个人号 -u
 
 1. 确认目标标签。新增账号用新标签。只有用户明确同意替换已有身份时才传 --account 标签 --replace-account。并发登录冲突时重新核对该标签。外部环境变量已固定会话时使用其他标签登录。
 2. 登录时执行下列命令。返回状态为 pending 时，立即将完整 url 作为可点击链接发到当前管理员会话，保留井号后的片段，说明五分钟有效。远程操作需要管理员预先配置 HTTPS 域名。
-3. 在同一台主机执行 wait，或按需用 task-status 查询一次。pending 可用 task-cancel 取消。processing 表示正在提交，应等待结果。只有 completed 表示操作成功。wait 最长等待 10 分钟。遇到 unknown 时保留原 task_id，用 task-status 复查并核对 Telegram 实际状态，避免重复提交。
+3. 在同一台主机执行 wait，或按需用 task-status 查询一次。pending 可用 task-cancel 取消。processing 表示正在提交，应等待结果。只有 completed 表示操作成功。单账号任务的 wait 最长等待 10 分钟。遇到 unknown 时保留原 task_id，用 task-status 复查并核对 Telegram 实际状态，避免重复提交。
 
 ~~~sh
 python <技能目录>/scripts/telegram.py login
@@ -36,6 +36,28 @@ python <技能目录>/scripts/telegram.py wait <task_id>
 ~~~
 
 管理员可以在网页上扫码，或输入手机号、登录验证码和需要的两步验证密码。登录成功后用 me 核对账号。登录其他账号时在命令后追加 --account 标签，后续操作使用相同标签。
+
+## 批量添加账号
+
+用户只说数量时用 --count 自动命名，例如「添加 10 个账号」直接传 --count 10，无需逐个询问标签。
+用户提供标签时直接传标签。数量和标签都未指定或用户想自己选文件时执行空参数的 login-batch，发送完整链接。
+网页可以只填数量，自动分配「账号-001」等可用标签。重试用 --retry 保留原标签，省略 --count。
+管理员可以拖放 ZIP、选择本机文件或文件夹，也可粘贴标签。每批最多 50 个。
+ZIP 或文件夹根目录仅放 UTF-8 的 accounts.txt，每行一个标签。仅导入标签，逐个扫码或用手机号授权。
+管理员在 5 分钟内打开链接，打开后有 30 分钟处理。批次的 wait 最长等待 36 分钟。
+
+~~~sh
+python <技能目录>/scripts/telegram.py login-batch
+python <技能目录>/scripts/telegram.py login-batch --count 10
+python <技能目录>/scripts/telegram.py login-batch 工作号 个人号
+python <技能目录>/scripts/telegram.py login-batch --file accounts.zip
+python <技能目录>/scripts/telegram.py task-status <task_id>
+python <技能目录>/scripts/telegram.py login-batch --retry <task_id>
+~~~
+
+按 items 和 summary 分别汇报成功、失败、重复、跳过和未完成的标签。partial 表示部分失败。
+只有单项 completed 才代表该标签登录成功。按用户要求重试时，用已结束批次的编号创建新任务，
+仅处理失败和未完成项。遇到 unknown 先复查原任务。批量登录保留已有绑定和默认选择。
 
 ## 会话和管理
 
