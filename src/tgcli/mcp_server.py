@@ -6,7 +6,6 @@ import contextlib
 import hashlib
 import json
 import os
-import secrets
 import sys
 from collections.abc import Awaitable, Callable, Iterator
 from typing import Any
@@ -14,9 +13,10 @@ from typing import Any
 from mcp.server.fastmcp import FastMCP
 from telethon import functions, types
 
-from . import auth, config
+from . import auth, config, folder_links
 from .chats import account_chats, query_accounts
 from .client import run_with_client
+from .http_common import header_authorized, port_arg
 from .output import TgError
 from .resolve import resolve_chat
 
@@ -35,6 +35,10 @@ _INSTRUCTIONS = (
     "数量和标签都未指定时让管理员在网页选择数量或导入清单。"
     "批次按 items 汇报各账号状态，partial 表示部分失败，跳过项不算登录成功。"
     "重试已结束批次用新 request_id 和原 retry_task_id。"
+    "文件夹分享链接用 telegram_folder_share 创建，用 telegram_folder_links 核对已有链接。"
+    "收到 addlist 链接先用 telegram_folder_preview 预览，"
+    "仅在用户要求加入时用 telegram_folder_join。"
+    "指定会话时传预览中的精确 ID，编辑链接的 chats 是替换后的完整范围。"
     "权限由 TG_MCP_SCOPES / --scopes 控制"
     "（read、write、admin、login，默认 read）。"
     "写入、登录和切换需唯一 request_id，取消使用 task_id。"
@@ -382,6 +386,93 @@ async def telegram_admins(chat: str, account: str | None = None) -> dict[str, An
 
 
 @mcp.tool()
+async def telegram_folder_preview(link: str, account: str | None = None) -> dict[str, Any]:
+    """预览 Telegram 文件夹分享链接，列出会话 ID 和添加状态。需要 read 或 admin。"""
+    _require_scope("read", "admin")
+    with _guard():
+        async with run_with_client(None, account=account) as client:
+            result = await folder_links.preview(client, link)
+            return {"account": client.tg_account, **result}
+
+
+@mcp.tool()
+async def telegram_folder_links(folder: str, account: str | None = None) -> dict[str, Any]:
+    """列出指定文件夹下当前账号创建的分享链接和会话 ID。需要 admin。"""
+    _require_scope("admin")
+    with _guard():
+        async with run_with_client(None, account=account) as client:
+            result = await folder_links.links(client, folder)
+            return {"account": client.tg_account, **result}
+
+
+async def _folder_write(operation, account, request_id, **params):
+    _require_scope("admin")
+
+    async def execute(label, session):
+        async with run_with_client(None, account=label, session=session) as client:
+            return await operation(client, **params)
+
+    return await _idempotent(
+        account, _request_id(request_id), f"folder_{operation.__name__}", params, execute
+    )
+
+
+@mcp.tool()
+async def telegram_folder_share(
+    folder: str,
+    request_id: str,
+    account: str | None = None,
+    title: str = "",
+    chats: list[str] | None = None,
+) -> dict[str, Any]:
+    """生成文件夹链接，需 admin。按 ID 或完整名称选文件夹。
+
+    默认分享全部可分享的群组和频道。
+    chats 可限定会话 ID、@用户名或唯一完整名称。返回 url、chat_ids 和 skipped_ids。
+    """
+    return await _folder_write(
+        folder_links.share, account, request_id, folder=folder, title=title, chats=chats
+    )
+
+
+@mcp.tool()
+async def telegram_folder_link_edit(
+    folder: str,
+    link: str,
+    request_id: str,
+    account: str | None = None,
+    title: str | None = None,
+    chats: list[str] | None = None,
+) -> dict[str, Any]:
+    """修改已有链接，需 admin。指定 chats 时替换整个分享范围，省略时只修改标题。"""
+    return await _folder_write(
+        folder_links.edit,
+        account,
+        request_id,
+        folder=folder,
+        link=link,
+        title=title,
+        chats=chats,
+    )
+
+
+@mcp.tool()
+async def telegram_folder_link_revoke(
+    folder: str, link: str, request_id: str, account: str | None = None
+) -> dict[str, Any]:
+    """撤销指定文件夹下当前账号创建的一条分享链接。需要 admin。"""
+    return await _folder_write(folder_links.revoke, account, request_id, folder=folder, link=link)
+
+
+@mcp.tool()
+async def telegram_folder_join(
+    link: str, request_id: str, account: str | None = None, chats: list[str] | None = None
+) -> dict[str, Any]:
+    """按链接添加文件夹，需 admin。默认添加全部缺少的会话，chats 可指定预览中的 ID。"""
+    return await _folder_write(folder_links.join, account, request_id, link=link, chats=chats)
+
+
+@mcp.tool()
 async def telegram_set_username(
     chat: str, username: str, request_id: str, account: str | None = None
 ) -> dict[str, Any]:
@@ -556,20 +647,6 @@ async def telegram_task_cancel(task_id: str) -> dict[str, Any]:
         return await cancel_task(task_id)
 
 
-def _header_authorized(scope: dict[str, Any], expected: bytes) -> bool:
-    for key, value in scope.get("headers", []):
-        if key.lower() != b"authorization":
-            continue
-        parts = value.strip().split(None, 1)
-        if (
-            len(parts) == 2
-            and parts[0].lower() == b"bearer"
-            and secrets.compare_digest(parts[1].strip(), expected)
-        ):
-            return True
-    return False
-
-
 class _BearerAuthMiddleware:
     """对全部 HTTP 请求强制校验 Authorization: Bearer。"""
 
@@ -581,7 +658,7 @@ class _BearerAuthMiddleware:
         if scope.get("type") != "http":
             await self.app(scope, receive, send)
             return
-        if not _header_authorized(scope, self.expected_token):
+        if not header_authorized(scope, self.expected_token):
             body = b'{"error":"unauthorized"}'
             await send(
                 {
@@ -616,16 +693,6 @@ def _serve_http(port: int) -> None:
     )
 
 
-def _port_arg(value: str) -> int:
-    try:
-        port = int(value)
-    except ValueError:
-        raise argparse.ArgumentTypeError("端口必须是整数") from None
-    if not 1 <= port <= 65535:
-        raise argparse.ArgumentTypeError("端口必须在 1-65535 之间")
-    return port
-
-
 def main() -> int:
     """tg-mcp 入口：默认 stdio；streamable-http 固定监听 127.0.0.1。"""
     global _ACTIVE_SCOPES
@@ -634,7 +701,7 @@ def main() -> int:
         description="Telegram MCP 服务端（默认 stdio；streamable-http 仅监听 127.0.0.1）。",
     )
     parser.add_argument("--transport", choices=("stdio", "streamable-http"), default="stdio")
-    parser.add_argument("--port", type=_port_arg, default=8765)
+    parser.add_argument("--port", type=port_arg, default=8765)
     parser.add_argument(
         "--scopes",
         default=None,
