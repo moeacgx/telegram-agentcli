@@ -1,0 +1,238 @@
+# 安装与账号管理
+
+[首页](../README-zh.md) · [接入 MCP](#mcp) · [安装 Skill](#skill) · [多账号](#多账号) · [批量登录](#批量添加账号) · [配置](#配置) · [常见问题](#常见问题)
+
+## 快速开始
+
+在运行 Agent 的电脑上准备 Python 3.10+ 和 [uv](https://docs.astral.sh/uv/)。
+
+```bash
+git clone --branch main https://github.com/moeacgx/telegram-agentcli.git
+cd telegram-agentcli
+uv tool install -e ".[mcp]"
+tg login --account 工作号 --web
+```
+
+打开命令返回的完整 `url`，扫码或输入手机号登录。成功后运行 `tg me --account 工作号` 核对身份。要让后续省略账号的命令使用它，运行 `tg use 工作号`。
+
+运行 `tg --version` 和 `tg accounts --json` 可以检查安装和已有账号。按客户端支持的方式选择 [MCP](#mcp) 或 [Skill](#skill)。
+
+仅使用 Skill 或 CLI 时，安装命令可换为 `uv tool install -e .`。请确保 Agent 能在 `PATH` 中找到相应命令。首次使用 `uv tool` 时可运行 `uv tool update-shell` 并重启终端和 Agent。
+
+## MCP
+
+将以下配置合并到支持 stdio 的 MCP 客户端。示例授权读取和网页登录。连接后可以先问「我登录了哪些 Telegram 账号，当前默认用哪个？」
+
+```json
+{
+  "mcpServers": {
+    "telegram": {
+      "command": "tg-mcp",
+      "args": ["--scopes", "read,login"]
+    }
+  }
+}
+```
+
+默认权限为 `read`。发送消息时增加 `write`，管理公开用户名、私密状态、所有权或文件夹链接时增加 `admin`。例如 `read,login,write,admin` 开放全部工具。`--scopes` 优先于 `TG_MCP_SCOPES`。
+
+| 权限 | 工具 |
+| --- | --- |
+| 账号和权限查询 | `telegram_accounts`、`telegram_context` |
+| `read` | `telegram_chats`、`telegram_history`、`telegram_admins` |
+| `login` | `telegram_login`、`telegram_login_batch`、`telegram_use_account` |
+| `write` | `telegram_send` |
+| `admin` | `telegram_set_username`、`telegram_set_private`、`telegram_transfer_owner` |
+| `read` 或 `admin` | `telegram_folder_preview` |
+| `admin` | `telegram_folder_share`、`telegram_folder_links`、`telegram_folder_link_edit`、`telegram_folder_link_revoke`、`telegram_folder_join` |
+| `read`、`login` 或 `admin` | `telegram_task_status` |
+| 登录任务用 `login`，转让任务用 `admin` | `telegram_task_cancel` |
+
+<details>
+<summary>调用参数、重试与 Streamable HTTP</summary>
+
+账号相关工具接受 `account`。`telegram_chats` 支持 `account="工作号,个人号"` 和 `unread_only=true`。
+切换默认账号时调用 `telegram_use_account`。写入、登录和切换使用唯一 `request_id`，取消按任务编号处理。
+同一进程最多缓存 1024 个请求。显式指定账号时按账号和会话隔离。
+重试时复用原编号和参数。省略账号的请求在缓存中绑定首次选择的账号，切换默认账号后仍复用首次结果。
+转让时传 `chat_id` 和 `user_id`，`dry_run=true` 可先预览。
+默认通过网页确认。已授权直接提交时可同时传 `confirm=true` 和 `two_factor_secret`，
+注意 MCP 客户端可能保留参数记录。Skill 也可用 `--confirm --2fa-stdin` 从标准输入读取密码。
+
+要使用 Streamable HTTP，先在环境中设置 `TG_MCP_TOKEN`，再运行
+`tg-mcp --transport streamable-http --port 8765`。客户端连接 `http://127.0.0.1:8765/mcp`，
+请求头使用 `Authorization: Bearer <令牌>`。
+
+</details>
+
+## Skill
+
+把仓库中的 [skills/telegram-agent](../skills/telegram-agent/) 整个目录复制到 Agent 的技能目录，保留 `SKILL.md`、`agents/` 和 `scripts/`。以 Codex 为例，默认目录是 `~/.codex/skills/telegram-agent/`。重新加载技能后，可以说「用 `$telegram-agent` 列出工作号的聊天文件夹」。
+
+也可以在仓库根目录直接调用脚本，检查 Agent 能否找到 `tg`。
+
+```bash
+python skills/telegram-agent/scripts/telegram.py accounts --json
+python skills/telegram-agent/scripts/telegram.py chats --account 工作号 -u --json
+```
+
+## 命令行登录
+
+```bash
+tg login --qr      # 手机扫码（设置 → 设备 → 链接桌面设备）
+tg login --phone   # 手机号和 Telegram 登录验证码
+tg login --web     # 生成临时登录链接和任务编号
+tg me              # 验证
+tg logout          # 退出登录并删除会话
+```
+
+> **注意**：本 CLI 使用独立会话——不要与其他在线的客户端（例如 MCP 守护进程）
+> 共用同一个 session 字符串，否则会触发 `AuthKeyDuplicatedError`。
+
+## 管理员网页
+
+Skill 的 `login` 和 `transfer-owner` 默认生成临时网页。MCP 使用 `telegram_login` 或 `telegram_transfer_owner`。管理员可以直接在浏览器里完成验证。
+
+```mermaid
+sequenceDiagram
+    participant A as Agent
+    participant T as telegram-agentcli
+    participant U as 管理员
+    A->>T: 发起登录或转让
+    T-->>A: 返回一次性链接和任务编号
+    A-->>U: 提供完整链接
+    U->>T: 在网页上登录或确认转让
+    A->>T: 按任务编号查询
+    T-->>A: 返回操作结果
+    A-->>U: 报告结果和账号
+```
+
+1. Agent 把返回的 `url` 完整发给当前管理员，包括井号后的内容。链接五分钟内可打开一次。
+2. 管理员在同一页扫码或用手机号及验证码登录，按需填写两步验证密码。转让时核对会话和接收人后提交。
+3. 同一标签页刷新可以继续操作。用 `telegram_task_status` 查询进度。`pending` 可取消，
+   `processing` 表示正在提交，`completed` 表示成功。
+4. 提交中断且超过 60 秒未收到心跳，或 Skill 的 `wait` 等待超时（普通任务 10 分钟，批量登录 36 分钟）时，可能返回 `unknown`。
+   保留 `task_id` 查询最新结果，并核对 Telegram 实际状态，避免重复提交。
+
+本机默认绑定 `127.0.0.1` 的随机端口，不同账号的网页可同时打开。配置远程 HTTPS 入口时，
+每个代理端口同时处理一个任务，默认后端为 `127.0.0.1:8766`，可通过 `TG_WEB_PORT` 指定。
+远程打开时，在服务器配置独立 HTTPS 域名，将根路径反向代理到该回环端口，保留
+`Origin` 和 `Authorization` 请求头，禁用缓存。把 `TG_WEB_ORIGIN` 设为该域名的完整来源，
+例如 `https://tg-admin.example.com`。默认账号若由外部环境变量固定，会优先使用该值。
+
+## 多账号
+
+账号标签可以使用中文。首次配置用 `default` 表示原默认账号。
+
+~~~sh
+tg login --account 工作号 --web
+tg login --account 个人号 --web
+tg accounts --json
+tg chats --account 工作号 -u
+tg use 工作号
+tg chats --account 工作号,个人号 -u --json
+~~~
+
+“用工作号看消息”只为当前操作指定账号。“以后默认用工作号”才调用 `tg use`，
+核对登录身份后保存选择。省略账号时 CLI、MCP 和 Skill 共享这个选择。
+`chats` 支持逗号分隔的账号列表，并行查询并保留每个账号的结果。其他操作可为不同账号
+分别发起独立调用。账号记录损坏时，`tg accounts --json` 在该账号下返回 `error`，其他账号仍可用。
+只读查询可用唯一匹配的简称。发送或管理时使用准确 ID、@用户名或唯一完整名称。
+
+已有标签重新登录时会核对 Telegram 用户 ID。需要换绑时，明确指定标签并执行
+`tg login --account 工作号 --replace-account`，或调用 MCP 的 `telegram_login` 并同时传
+`account="工作号"` 和 `replace_account=true`。登录期间标签已被更新时，请先核对最新身份。
+会话别名按账号独立保存。使用默认配置时，`default` 首次修改别名前可读取旧的 `~/.config/tg/aliases.json`。
+
+## 批量添加账号
+
+运行 `tg login-batch`，打开返回的完整链接。5 分钟内首次打开，随后有 30 分钟逐个授权。
+只需填写数量并点击「自动命名」，也可以直接运行 `tg login-batch --count 10`。
+系统从 `账号-001` 开始编号，跳过已有账号、当前默认标签和其他进行中的批次占用的名称。登录前可以改名。
+
+想自定义标签时，网页支持拖放 ZIP 或 TXT、点击选择文件或文件夹，也可以直接粘贴标签。
+文件由浏览器本地读取，核对后只提交标签。每批最多 50 个账号。
+
+将标签写入 UTF-8 的 `accounts.txt`，每行一个，最多 16 KiB。
+使用 ZIP 或文件夹时，根目录只放这一份文件。ZIP 最大 256 KiB，支持未加密的存储或 Deflate 格式。
+
+~~~text
+工作号
+个人号
+~~~
+
+也可以在命令行创建批次，以下前三条命令任选一条。每条都会返回登录网页和任务编号。
+
+~~~sh
+tg login-batch 工作号 个人号
+tg login-batch --file accounts.txt
+tg login-batch --file accounts.zip
+tg task-status <任务编号>
+tg task-cancel <任务编号>
+tg login-batch --retry <已结束的任务编号>
+~~~
+
+标签冲突时可改名、跳过或恢复。点击「登录」后扫码或用手机号授权，按需完成两步验证。
+登录时会核对本地已记录的 Telegram 用户 ID，遇到重复身份自动跳过。旧配置中缺少用户 ID 的会话无法按身份去重。
+各账号成功后立即保存，取消批次会保留已完成项。默认账号选择由 `tg use` 控制。
+
+MCP 使用 `telegram_login_batch`，传入唯一的 `request_id`。用 `count` 自动命名，或用 `labels` 指定标签。
+两者省略时管理员可在网页填写数量或选文件。用 `telegram_task_status` 查看 `items` 和 `summary`。
+单项 `completed` 表示该标签登录成功。批次 `partial` 表示部分失败，`skipped` 表示全部跳过。
+已结束批次可用新的 `request_id` 和原任务编号 `retry_task_id` 重试失败和未完成项。
+
+## 配置
+
+默认使用内置 Telegram API（API ID 为 6），可直接运行 `tg login --web`。
+CLI、MCP 和 Skill 共用配置。需要自定义 API 或代理时，将 `.env.example` 复制到
+`~/.config/telegram-agentcli/.env` 后填写，系统环境变量优先。
+
+| 变量 | 含义 |
+|---|---|
+| `TELEGRAM_API_ID` / `TELEGRAM_API_HASH` | 可选。在 https://my.telegram.org/apps 获取，两项同时填写或同时留空 |
+| `TELEGRAM_SESSION_STRING` | 兼容已有会话，额外账号使用 `TELEGRAM_SESSION_STRING_<标签>` |
+| `TELEGRAM_PROXY_TYPE/HOST/PORT` | 默认直连。需要代理时同时配置类型、主机和端口，例如 socks5、127.0.0.1、7890 |
+| `TELEGRAM_PROXY_USERNAME/PASSWORD/RDNS` | 可选代理认证 / 远程 DNS |
+| `TELEGRAM_DEVICE_MODEL/SYSTEM_VERSION/APP_VERSION` | 可选设备标识（显示在 TG 设置→设备） |
+
+程序优先读取系统环境变量，也支持用 `TG_CONFIG_FILE` 指定配置文件绝对路径。
+默认使用专用目录，源码安装仍可读取本仓库根目录的旧配置。会话分别保存在
+`~/.config/telegram-agentcli/accounts/`。指定配置文件时，状态目录为配置文件路径追加
+`.tg`。系统环境变量固定的会话需使用其他标签登录，避免登录后仍沿用原账号。
+
+## 常见问题
+
+- **`AuthKeyDuplicatedError`** —— 两个在线客户端共用了同一个会话。先
+  `tg logout` 再 `tg login --qr` 生成新会话即可。
+- **`FloodWaitError`** —— Telegram 限流；60 秒内自动等待，更长的会明确提示。
+- **"cannot reach Telegram"** —— 检查代理是否存活（如 Clash 127.0.0.1:7890）
+  以及 `.env` 里的 `TELEGRAM_PROXY_*`。
+
+## 可以直接这样说
+
+| 发给 Agent 的指令 | 预期操作 | 入口 |
+| --- | --- | --- |
+| 帮我添加 10 个账号，自动命名，给我一个网页逐个扫码。 | 创建登录批次，按标签汇报进度 | MCP / Skill |
+| 用工作号和个人号分别查未读，按账号汇总。 | 并行查询，各自返回结果 | MCP / Skill |
+| 用工作号查看「读者交流」最近 20 条消息，列出还需要回复的问题。 | 读取历史，由 Agent 整理 | MCP / Skill |
+| 用工作号把群组设为公开，用户名用 `@example_group`，把链接给我。 | 核对会话 ID，设置用户名并返回链接 | MCP / Skill |
+| 预览把频道转给 `@example_user`，让我先核对接收人。 | 仅预览当前频道和接收人 | MCP / Skill |
+| 列出我的聊天文件夹，包括共享文件夹。 | 调用 `tg folders` | Skill |
+| 用工作号分享「读者交流」文件夹，把链接给我。 | 创建文件夹链接，列出分享范围 | MCP / Skill |
+| 用工作号查看「读者交流」已有的分享链接，列出每条链接包含的会话。 | 返回链接和会话 ID | MCP / Skill |
+| 看看这个文件夹链接里有哪些群，只加入我选的两个。 | 预览后按会话 ID 添加 | MCP / Skill |
+
+**MCP** 提供 20 个工具，适合需要按权限开放操作的客户端。**Skill** 通过本机 `tg` 调用完整命令表，覆盖建群、邀请成员、文件夹和媒体操作。**CLI** 可直接用于终端和脚本。三种入口共用账号标签和登录状态。
+
+## 待办
+
+- [ ] 通过管理员网页导入 Telegram Desktop 的 `tdata` 并绑定账号标签。首版计划提供网页操作，进度见 [Issue #1](https://github.com/moeacgx/telegram-agentcli/issues/1)。
+
+[历史开发里程碑](../ROADMAP.md)
+
+## 协议与致谢
+
+[Apache-2.0](../LICENSE)。代理注入思路、会话生成流程与环境变量命名借鉴自
+[chigwell/telegram-mcp](https://github.com/chigwell/telegram-mcp)（Apache-2.0）。
+
+本项目基于 [noexcs/telegram-cli](https://github.com/noexcs/telegram-cli) 开发，通过 [Telethon](https://github.com/LonamiWebs/Telethon) 连接 Telegram。
