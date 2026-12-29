@@ -4,18 +4,33 @@
 
 ## Quick start
 
+### Standalone packages
+
+Download the archive for your system and its matching `.sha256` file from [GitHub Releases](https://github.com/moeacgx/telegram-agentcli/releases). The packages include the runtime, so you can skip Python and uv. Each filename starts with `telegram-agentcli-<version>-` and ends with one of the suffixes below. Put the two files in an empty directory and open a terminal there.
+
+- **Windows x64** · Choose `windows-x64.zip`. In PowerShell, compare `(Get-FileHash .\*.zip -Algorithm SHA256).Hash` with the first field of the `.sha256` file, ignoring letter case. If they match, extract the ZIP.
+- **Linux** · Choose `linux-x64.tar.gz` (glibc 2.35+) or `linux-arm64.tar.gz` (glibc 2.39+). Run `sha256sum --check *.tar.gz.sha256`. If it reports `OK`, run `tar -xzf telegram-agentcli-*.tar.gz`.
+- **macOS 15+** · Choose `macos-x64.tar.gz` for Intel or `macos-arm64.tar.gz` for Apple silicon. Run `shasum -a 256 -c *.tar.gz.sha256`. If it reports `OK`, run `tar -xzf telegram-agentcli-*.tar.gz`.
+
+Keep the extracted directory intact. Add the directory containing `tg`, `tg-mcp`, `tg-skill` and `tg-api` to `PATH`, restart your terminal and agent, then [sign in](#sign-in). To upgrade, extract to a new directory and update the command paths and Skill. Keep the [account and configuration files](#configuration) outside the installation directory when upgrading or uninstalling.
+
+### Install from source
+
 Install Python 3.10+ and [uv](https://docs.astral.sh/uv/) on the machine running your agent.
 
 ```bash
 git clone --branch main https://github.com/moeacgx/telegram-agentcli.git
 cd telegram-agentcli
 uv tool install -e ".[mcp]"
-tg login --account work --web
 ```
 
-Open the complete `url` from the command and sign in by QR code or phone. Run `tg me --account work` to check the identity. Run `tg use work` to make it the default for future calls.
+For just the Skill or CLI, install with `uv tool install -e .`. First-time uv users can run `uv tool update-shell` and restart the terminal and agent.
 
-Connect your agent through [MCP](#mcp) or install the [Skill](#skill). For just the Skill or CLI, install with `uv tool install -e .`. Your agent must be able to find the commands on `PATH`. First-time uv users can run `uv tool update-shell` and restart the terminal and agent.
+### Sign in
+
+Run `tg --version` and `tg accounts --json` to check the installation and existing accounts. To add an account, run `tg login --account work --web` and open the complete `url`. You can [configure API credentials and a proxy](#configuration) before signing in by QR code or phone.
+
+Run `tg me --account work` to check the identity and `tg use work` to make it the default. Connect your agent through [MCP](#mcp) or install the [Skill](#skill).
 
 ## MCP
 
@@ -139,9 +154,9 @@ tg --account work set-private -1001234567890 --dry-run --json-v1
 
 ## Skill
 
-Copy the entire [skills/telegram-agent](../skills/telegram-agent/) directory into your agent’s skills directory, including `SKILL.md`, `agents/` and `scripts/`. For Codex the default location is `~/.codex/skills/telegram-agent/`. Reload skills and ask “Use `$telegram-agent` to list the chat folders on work.”
+Copy the entire [skills/telegram-agent](../skills/telegram-agent/) directory from your package or source checkout into your agent’s skills directory. For Codex the default location is `~/.codex/skills/telegram-agent/`. Reload skills and ask “Use `$telegram-agent` to list the chat folders on work.”
 
-From the repository root, check that the Skill can find `tg`.
+For a standalone installation, run `tg-skill accounts --json`. For a source installation, keep `scripts/` and run the following commands from the repository root to check that the Skill can find `tg`.
 
 ```bash
 python skills/telegram-agent/scripts/telegram.py accounts --json
@@ -239,8 +254,8 @@ Agents can open the same temporary page with `telegram_login` (MCP `login` scope
 Use `tg --account work doctor --json-v1` for one account or `tg doctor --all --json-v1` for all accounts.
 MCP supports `telegram_doctor(all_accounts=true)` and the Skill accepts the same CLI arguments. Check `local`, `authorized` and `error.code` for each account. An unknown authorization state (e.g. network failure) is `null`. Expired authorization is `false`. One failure preserves the other results.
 
-To configure a new installation manually, copy `.env.example` to
-`~/.config/telegram-agentcli/.env`. The CLI, MCP server and Skill share these settings.
+For manual setup, use the repository’s [.env.example](../.env.example) as a reference and add the entries you need to
+`~/.config/telegram-agentcli/.env`. The CLI, MCP server and Skill share this file.
 Environment variables take precedence.
 
 | Variable | Meaning |
@@ -252,10 +267,9 @@ Environment variables take precedence.
 | `TELEGRAM_PROXY_USERNAME/PASSWORD/RDNS` | Optional proxy auth / remote DNS |
 | `TELEGRAM_DEVICE_MODEL/SYSTEM_VERSION/APP_VERSION` | Optional stable device identity |
 
-System variables take precedence. Set `TG_CONFIG_FILE` to an absolute path for an
-isolated configuration. The default installation also reads legacy settings
-from the source checkout. Each login has its own file under
-`~/.config/telegram-agentcli/accounts/` or under `<TG_CONFIG_FILE>.tg/accounts/`.
+Only a source checkout with the default configuration also reads the legacy `.env` in the repository root. Before switching to a standalone package, merge the entries you still need into the user configuration file and preserve existing values.
+
+Sessions default to `~/.config/telegram-agentcli/accounts/`. To use a separate configuration, set `TG_CONFIG_FILE` to an absolute file path. Sessions then live in `<TG_CONFIG_FILE>.tg/accounts/`. Keep the same path when switching installations.
 Use a different label if an environment variable pins the current session.
 
 ## FAQ
@@ -279,7 +293,7 @@ Use a different label if an environment variable pins the current session.
 
 ## Planned work
 
-- [ ] Import Telegram Desktop `tdata` through an administrator page and bind the account to a label. Track the planned web flow in [issue #1](https://github.com/moeacgx/telegram-agentcli/issues/1).
+- [ ] Import Telegram Desktop `tdata` on the administrator page, confirm the account and label, and flag label conflicts. The current release supports [QR code and phone sign-in](#cli-login).
 
 [Past milestones](../ROADMAP.md)
 
