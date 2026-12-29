@@ -30,13 +30,17 @@
 
 ## 太复杂了？让 Agent 帮你安装
 
-把下面这段复制给能操作你电脑的 Agent，让它安装 **telegram-agentcli**。你只需要在浏览器里完成登录。
+把下面这段复制给能操作你电脑的 Agent，让它安装 **telegram-agentcli**。默认可直接登录，也可以[申请自己的 Telegram 开发者 API](https://my.telegram.org/apps)。
 
 ~~~text
 请帮我在本机安装 https://github.com/moeacgx/telegram-agentcli 的 main 分支。
-按仓库说明用 uv 安装，保留已有配置。优先配置 MCP（read,login），
-如果客户端只支持 Skill，就安装仓库里的 telegram-agent 技能。
-先用 tg accounts --json 查看账号。需要登录时，运行 tg login --web，把完整链接发给我。
+按仓库说明用 uv 安装，保留已有配置。登录前先问我想用哪种 Telegram API。
+- 默认使用内置的 Telegram 官方客户端 API（API ID 6）。覆盖已有 API 配置前先问我。
+- 如果我选自定义，帮我打开 https://my.telegram.org/apps，等我申请完回来。已有凭据可跳过申请。
+  引导我在本机输入 API ID 和 API Hash，帮我把 TELEGRAM_API_ID 和 TELEGRAM_API_HASH
+  一起写入当前使用的配置文件。不要在聊天里显示密钥。
+优先配置 MCP（read,login），如果客户端只支持 Skill，就安装仓库里的 telegram-agent 技能。
+用 tg accounts --json 查看账号。需要登录时，运行 tg login --web，把完整链接发给我。
 等我登录后，核对账号并给我一句可以直接试用的指令。
 ~~~
 
