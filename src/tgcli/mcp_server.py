@@ -299,9 +299,7 @@ async def telegram_accounts() -> dict[str, Any]:
 
 
 @mcp.tool()
-async def telegram_doctor(
-    account: str | None = None, all_accounts: bool = False
-) -> dict[str, Any]:
+async def telegram_doctor(account: str | None = None, all_accounts: bool = False) -> dict[str, Any]:
     """诊断一个账号或全部账号的本地会话、配置、网络和授权。需要 read 权限。"""
     _require_scope("read")
     return await doctor.diagnose(account=account, all_accounts=all_accounts)
@@ -689,7 +687,9 @@ async def telegram_transfer_owner(
             return await launch(label, chat_id, user_id, session=session)
 
         async with run_with_client(None, account=label, session=session) as client:
-            _, chat_entity, user_entity = await management.prepare_transfer(client, chat_id, user_id)
+            _, chat_entity, user_entity = await management.prepare_transfer(
+                client, chat_id, user_id
+            )
             return await management.transfer(client, chat_entity, user_entity, secret)
 
     params = {
@@ -850,9 +850,7 @@ def main() -> int:
     parser.add_argument(
         "--port", type=port_arg, default=_HTTP_PORT, help="本机 HTTP 端口，默认 %(default)s"
     )
-    parser.add_argument(
-        "--json-v1", action="store_true", help="为成功结果也启用 Agent v1 格式"
-    )
+    parser.add_argument("--json-v1", action="store_true", help="为成功结果也启用 Agent v1 格式")
     parser.add_argument(
         "--scopes",
         default=None,

@@ -14,7 +14,11 @@ _DIALOGS = 100
 _BATCHES = 8
 _MESSAGES = 50
 _PARENT_CHATS = 3
-_UNAVAILABLE = (errors.ChannelPrivateError, errors.ChatAdminRequiredError, errors.PeerIdInvalidError)
+_UNAVAILABLE = (
+    errors.ChannelPrivateError,
+    errors.ChatAdminRequiredError,
+    errors.PeerIdInvalidError,
+)
 _MOVED = "翻页期间会话列表已变化，无法确认跨批边界，请移除游标重新查询。"
 
 
@@ -292,8 +296,7 @@ async def inbox(client, page, command, *, groups, unread=False) -> dict:
     boundary_warning = None
     if window.number > 3:
         boundary_warning = (
-            "换批时仅复核了首批和上一批。无法确认中间批次是否有会话跨界移动，"
-            "结果可能不完整。"
+            "换批时仅复核了首批和上一批。无法确认中间批次是否有会话跨界移动，结果可能不完整。"
         )
     rows.sort(key=lambda row: (row["date"], row["chat_id"], row["message_id"]), reverse=True)
     return page.result(

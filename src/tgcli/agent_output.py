@@ -343,6 +343,9 @@ def _clean(value, *, launch=False):
             name in _PRIVATE_KEYS
             or name.endswith(_PRIVATE_SUFFIXES)
             or name.startswith("telegramsessionstring")
+            or (name in {"reason", "reasoncode"} and not _is_code(item))
+            or (name in {"detail", "details", "diagnostics"} and isinstance(item, str))
+            or (name == "image" and state == "qr")
         ):
             continue
         if name == "error":
@@ -351,12 +354,6 @@ def _clean(value, *, launch=False):
             result[key] = _TASK_MESSAGES.get(state) or _MESSAGES.get(
                 state, "操作未完成，请核对账号或任务状态。"
             )
-        elif name in {"reason", "reasoncode"} and not _is_code(item):
-            continue
-        elif name in {"detail", "details", "diagnostics"} and isinstance(item, str):
-            continue
-        elif name == "image" and state == "qr":
-            continue
         elif launch and key == "url" and isinstance(item, str) and _ADMIN_LINK.fullmatch(item):
             # web.launch 仅在首次返回的 pending 对象中提供管理员链接。
             result[key] = item

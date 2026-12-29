@@ -234,7 +234,9 @@ class _Listener:
                 "retryable": True,
             }
         except (
-            errors.ChannelPrivateError, errors.ChatAdminRequiredError, errors.ForbiddenError
+            errors.ChannelPrivateError,
+            errors.ChatAdminRequiredError,
+            errors.ForbiddenError,
         ) as exc:
             if self.target_id is not None:
                 raise

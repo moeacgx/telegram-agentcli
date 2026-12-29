@@ -196,12 +196,12 @@ def main(argv=None) -> int:
     argv = list(sys.argv[1:] if argv is None else argv)
     # 全局标志也可放在子命令后，保留 -- 后原样发送的文本。
     boundary = argv.index("--") if "--" in argv else len(argv)
-    if "--json-v1" in argv[:boundary] or "--json" in argv[:boundary]:
-        # Windows 默认管道编码可能无法表示消息中的表情，机器输出统一使用 UTF-8。
-        if hasattr(sys.stdout, "reconfigure"):
-            sys.stdout.reconfigure(encoding="utf-8")
-    if "--json-v1" in argv[:boundary]:
-        options = [arg for arg in argv[:boundary] if arg != "--json-v1"]
+    options = argv[:boundary]
+    # Windows 默认管道编码可能无法表示消息中的表情，机器输出统一使用 UTF-8。
+    if ("--json-v1" in options or "--json" in options) and hasattr(sys.stdout, "reconfigure"):
+        sys.stdout.reconfigure(encoding="utf-8")
+    if "--json-v1" in options:
+        options = [arg for arg in options if arg != "--json-v1"]
         return _machine_main(["--json-v1", *options, *argv[boundary:]])
     args = build_parser().parse_args(argv)
     try:

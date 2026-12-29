@@ -92,7 +92,11 @@ class WebFlow:
         ) as exc:
             await self.close()
             limited = isinstance(exc, errors.InvalidBufferError) and exc.code == 429
-            message = "Telegram 已限流，请稍后再试。" if limited else "连接失败或超时，请检查 API 和代理。"
+            message = (
+                "Telegram 已限流，请稍后再试。"
+                if limited
+                else "连接失败或超时，请检查 API 和代理。"
+            )
             if self.chat:
                 raise TgError(message, kind="rate_limited" if limited else "network_error") from exc
             await self.begin()
