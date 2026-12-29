@@ -2,7 +2,15 @@
 
 from telethon import errors, types, utils
 
-from .autoreply_state import CHAT_MODES, DEFAULT_LIMITS, Submission, configure, rejected, unknown
+from .autoreply_state import (
+    CHAT_MODES,
+    DEFAULT_LIMITS,
+    Submission,
+    configure,
+    rate_limited,
+    rejected,
+    unknown,
+)
 from .client import run_with_client
 from .output import TgError, json_pp
 from .resolve import resolve_chat
@@ -36,6 +44,8 @@ def _matches(message, chat_id, message_id):
 
 def _parent_id(message, chat_id):
     header = getattr(message, "reply_to", None)
+    if getattr(header, "reply_to_scheduled", False):
+        return None
     peer = getattr(header, "reply_to_peer_id", None)
     if peer is not None and utils.get_peer_id(peer) != chat_id:
         return None
@@ -64,7 +74,12 @@ async def _addressed_to_me(client, peer, chat_id, message, me):
     if not parent_id or not 0 < parent_id < message.id:
         return False
     parent = await client.get_messages(peer, ids=parent_id)
-    return _matches(parent, chat_id, parent_id) and parent.sender_id == me.id
+    # 论坛普通发言也会引用建话题的服务消息，不能据此认定在回复话题创建者。
+    return (
+        _matches(parent, chat_id, parent_id)
+        and not isinstance(parent.action, types.MessageActionTopicCreate)
+        and parent.sender_id == me.id
+    )
 
 
 async def _check_messages(client, peer, chat_id, message_id, me):
@@ -92,9 +107,8 @@ async def _check_messages(client, peer, chat_id, message_id, me):
         if not await _addressed_to_me(client, peer, chat_id, message, me):
             return rejected("not_addressed", "群消息未提及当前身份，也未回复其消息。")
 
-    # 群组按作者查询。私聊的作者过滤在客户端执行，需翻到本人发言或原消息为止。
-    newer = client.iter_messages(peer, min_id=message_id, from_user=None if private else me)
-    async for item in newer:
+    # 以频道身份代发时作者是频道，按本人过滤会漏掉这些带 out 标记的人工回复。
+    async for item in client.iter_messages(peer, min_id=message_id):
         if item.chat_id != chat_id:
             return rejected("history_mismatch", "无法核对目标会话的最新发言。")
         if item.id <= message_id:
@@ -107,25 +121,26 @@ async def _check_messages(client, peer, chat_id, message_id, me):
 
 
 async def _send(client, peer, chat_id, message_id, text, submission):
+    from .agent_output import classify
+
+    slow_mode = False
     try:
         sent = await client.send_message(
             peer, text, reply_to=message_id, parse_mode=None, link_preview=False
         )
-    except errors.FloodError as exc:
-        result = rejected(
-            "telegram_rate_limited",
-            "Telegram 限流。",
-            retryable=True,
-            retry_after=getattr(exc, "seconds", None),
-        )
-    except errors.RPCError as exc:
-        # 服务端超时或内部错误不能证明消息未送达。
-        if exc.code is None or not 400 <= exc.code < 500:
+    except (errors.RPCError, errors.AuthKeyNotFound) as exc:
+        error = classify(exc, write=True)
+        code = error["code"]
+        # 仅明确拒绝可以释放占位。未分类的非 4xx 响应也不能证明消息未送达。
+        if code == "write_unknown" or (
+            code == "telegram_error" and not 400 <= (exc.code or 0) < 500
+        ):
             return unknown()
-        name = type(exc).__name__
-        result = rejected(
-            "telegram_rejected", f"Telegram 拒绝了本次回复（{name}）。", rpc_error=name
-        )
+        if code == "rate_limited":
+            slow_mode = isinstance(exc, errors.SlowModeWaitError)
+            result = rate_limited(error.get("retry_after"))
+        else:
+            result = rejected("telegram_rejected", error["message"], code=code)
     except Exception:
         # 断线等情况可能已经送达，保留发送前的凭据，不回显异常中的正文。
         return unknown()
@@ -138,7 +153,7 @@ async def _send(client, peer, chat_id, message_id, text, submission):
             return unknown()
         result = {"ok": True, "status": "sent", "message_id": sent.id}
     try:
-        return submission.finish(result)
+        return submission.finish(result, slow_mode=slow_mode)
     except (TgError, OSError):
         # 回写失败时磁盘上仍是发送前的占位，重试必须与该状态保持一致。
         return unknown()

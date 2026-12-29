@@ -20,15 +20,26 @@ CHAT_MODES = {
 }
 
 
-def rejected(reason, detail, *, retryable=False, **fields):
+def rejected(reason, detail, *, code=None, retryable=False, **fields):
     return {
         "ok": False,
         "status": "rejected",
         "reason": reason,
         "detail": detail,
-        "error": {"code": reason, "retryable": retryable, **fields},
+        "error": {
+            "code": code or reason,
+            "reason": reason,
+            "message": detail,
+            "retryable": retryable,
+            **fields,
+        },
         **fields,
     }
+
+
+def rate_limited(wait, reason="telegram_rate_limited", detail="Telegram 限流。"):
+    fields = {"retry_after": wait} if wait is not None else {}
+    return rejected(reason, detail, code="rate_limited", retryable=True, **fields)
 
 
 def unknown():
@@ -81,6 +92,46 @@ def _account(user_id):
     return _read(_account_path(user_id), {"chats": {}, "requests": {}, "handled": {}})
 
 
+def _receipt(account, source):
+    if source not in account["handled"]:
+        return None
+    receipt = account["handled"][source]
+    if (
+        isinstance(receipt, dict)
+        and receipt.get("status") == "sent"
+        and receipt.get("ok") is True
+        and type(receipt.get("message_id")) is int
+        and receipt["message_id"] > 0
+    ):
+        return {
+            "ok": True,
+            "status": "already_processed",
+            "reason": "already_sent",
+            "message_id": receipt["message_id"],
+        }
+    return unknown()
+
+
+def refresh_receipt(result: dict) -> dict:
+    """只读复查并发发送的凭据。只有磁盘已确认成功，才替换缓存的未知结果。"""
+    if result.get("status") != "unknown":
+        return result
+    user_id = result.get("user_id")
+    chat_id = result.get("chat_id")
+    message_id = result.get("source_message_id")
+    if not all(type(value) is int for value in (user_id, chat_id, message_id)):
+        return result
+    try:
+        receipt = _receipt(_account(user_id), f"{chat_id}:{message_id}")
+    except TgError:
+        return result
+    if not receipt or not receipt["ok"]:
+        return result
+    fields = ("account", "user_id", "chat_id", "source_message_id", "request_id", "dry_run")
+    context = {key: result[key] for key in fields if key in result}
+    return context | receipt
+
+
 def configure(action, user_id=None, chat_id=None, **limits):
     """仅供本机管理命令调用。全部恢复只解除总开关，保留各会话的接管状态。"""
     with _lock() if action != "status" else nullcontext():
@@ -128,10 +179,7 @@ class Submission:
         previous = account["requests"].get(self.request_key)
         if previous is not None and previous != self.fingerprint:
             return rejected("request_conflict", "该 request_id 已用于其他会话、原消息或文本。")
-        receipt = account["handled"].get(self.source)
-        if receipt is not None:
-            if receipt["status"] == "sent":
-                return {**receipt, "status": "already_processed", "reason": "already_sent"}
+        if receipt := _receipt(account, self.source):
             return receipt
         if control["paused_all"]:
             return rejected("paused_all", "管理员已暂停全部自动回复。")
@@ -144,13 +192,9 @@ class Submission:
         if self.length > rule["max_length"]:
             return rejected("text_too_long", "回复超过长度限制。", max_length=rule["max_length"])
 
-        if rule.get("retry_at", 0) > now:
-            return rejected(
-                "telegram_rate_limited",
-                "Telegram 限流。",
-                retryable=True,
-                retry_after=math.ceil(rule["retry_at"] - now),
-            )
+        retry_at = max(account.get("retry_at", 0), rule.get("retry_at", 0))
+        if retry_at > now:
+            return rate_limited(math.ceil(retry_at - now))
         rule["recent"] = {
             source: t for source, t in rule.get("recent", {}).items() if now - t < 3600
         }
@@ -158,14 +202,10 @@ class Submission:
         limit = rule["max_per_hour"]
         if len(recent) >= limit:
             wait = math.ceil(recent[-limit] + 3600 - now)
-            return rejected(
-                "hourly_limit", "已达到每小时回复次数上限。", retryable=True, retry_after=wait
-            )
+            return rate_limited(wait, "hourly_limit", "已达到每小时回复次数上限。")
         if recent and now - recent[-1] < rule["min_interval"]:
             wait = math.ceil(recent[-1] + rule["min_interval"] - now)
-            return rejected(
-                "too_frequent", "未达到最短回复间隔。", retryable=True, retry_after=wait
-            )
+            return rate_limited(wait, "too_frequent", "未达到最短回复间隔。")
         return None
 
     def inspect(self):
@@ -200,7 +240,7 @@ class Submission:
             _write(_account_path(self.user_id), account)
         return None
 
-    def finish(self, result):
+    def finish(self, result, *, slow_mode=False):
         with _lock():
             account = _account(self.user_id)
             if result["status"] == "rejected":
@@ -209,7 +249,9 @@ class Submission:
                 rule = account["chats"][self.chat_key]
                 rule["recent"].pop(self.source, None)
                 if wait := result.get("retry_after"):
-                    rule["retry_at"] = max(rule.get("retry_at", 0), time.time() + wait)
+                    # 慢速模式只约束当前会话，普通限流由同一实际身份的全部会话共享。
+                    scope = rule if slow_mode else account
+                    scope["retry_at"] = max(scope.get("retry_at", 0), time.time() + wait)
             else:
                 account["handled"][self.source] = result
             _write(_account_path(self.user_id), account)
