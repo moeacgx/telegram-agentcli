@@ -3,24 +3,70 @@ name: Release
 on:
   push:
     tags: ["v*"]
+  workflow_dispatch:
 
 permissions:
-  contents: write
-  id-token: write # required for PyPI Trusted Publishing (OIDC token exchange)
+  contents: read
 
 jobs:
+  standalone:
+    name: 独立安装包 · ${{ matrix.target }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { runner: windows-2025, target: windows-x64 }
+          - { runner: ubuntu-22.04, target: linux-x64 }
+          - { runner: ubuntu-24.04-arm, target: linux-arm64 }
+          - { runner: macos-15-intel, target: macos-x64 }
+          - { runner: macos-15, target: macos-arm64 }
+    runs-on: ${{ matrix.runner }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v5
+      - name: 安装锁定的运行依赖和构建工具
+        run: |
+          uv sync --locked --python 3.12 --no-dev --extra mcp
+          uv pip install pyinstaller==6.16.0
+      - name: 打包并在解压目录检查版本、帮助和网页资源
+        run: uv run --no-sync python scripts/standalone/build.py
+      - uses: actions/upload-artifact@v4
+        with:
+          name: standalone-${{ matrix.target }}
+          path: dist/standalone/*-${{ matrix.target }}.*
+          if-no-files-found: error
+          compression-level: 0
+
   release:
+    # 手动触发只生成可下载的构建产物，正式发布仍由版本标签触发。
+    if: github.event_name == 'push'
+    needs: standalone
+    permissions:
+      contents: write
+      id-token: write # 供 PyPI 可信发布使用
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
       - uses: astral-sh/setup-uv@v5
       - name: Build package
         run: uv build
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: standalone-*
+          path: standalone
+          merge-multiple: true
+      - name: 核对独立安装包的 SHA-256
+        working-directory: standalone
+        run: sha256sum --check *.sha256
 
       - name: GitHub Release
         uses: softprops/action-gh-release@v2
         with:
-          files: dist/*
+          files: |
+            dist/*
+            standalone/*.zip
+            standalone/*.tar.gz
+            standalone/*.sha256
           fail_on_unmatched_files: true
           generate_release_notes: true
 
