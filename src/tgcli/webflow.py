@@ -10,16 +10,25 @@ from qrcode.image.svg import SvgPathImage
 from telethon import errors
 from telethon.sessions import StringSession
 
-from . import config
+from . import agent_output, config
 from .auth import _seconds_until, prepare_login
 from .client import build_client
-from .output import RetryableInputError, TgError
+from .output import RetryableInputError, TgError, track_writes
 from .web_config import ConnectionEditor, connection_summary
 
 
 def qr_image(url: str) -> str:
     data = qrcode.make(url, image_factory=SvgPathImage).to_string()
     return "data:image/svg+xml;base64," + base64.b64encode(data).decode("ascii")
+
+
+def fail_task(flow, exc, *, submitted=False):
+    """管理员可看业务提示，任务记录仅附公开的错误分类和重试信息。"""
+    detail = agent_output.classify(exc, write=submitted)
+    flow.failure = detail
+    status = "unknown" if detail["code"] == "write_unknown" else "failed"
+    message = str(exc) if isinstance(exc, TgError) else detail["message"]
+    flow.finish(status, message)
 
 
 class WebFlow:
@@ -34,6 +43,7 @@ class WebFlow:
         self.client = None
         self.scanner = None
         self.view = {"step": "start"}
+        self.failure = None
         self.finished = asyncio.Event()
 
     def finish(self, step, message):
@@ -98,7 +108,9 @@ class WebFlow:
                 expected_version=self.snapshot["version"],
                 connection=values,
             )
-        self.client = build_client(StringSession(self.session), connection=values)
+        self.client = build_client(
+            StringSession(self.session), connection=values, flood_sleep_threshold=0
+        )
         self.client.tg_account = self.account
         await self.client.connect()
 
@@ -110,6 +122,8 @@ class WebFlow:
             )
         except (TgError, OSError) as exc:
             if not self.snapshot.get("batch"):
+                if isinstance(exc, OSError):
+                    raise TgError("账号保存失败，请检查本地存储。", kind="local_error") from exc
                 raise
             # 仅登出这次新建但未保存的会话，保留原有账号。
             revoked = False
@@ -119,6 +133,8 @@ class WebFlow:
             if not revoked:
                 message += "请在 Telegram 设备管理中核对本次登录。"
             status = "duplicate" if isinstance(exc, config.DuplicateAccount) else "failed"
+            if status == "failed":
+                self.failure = agent_output.classify(TgError(message, kind="local_error"))
             self.finish(status, message)
             return
         self.finish("completed", f"账号 {self.account} 已登录，Telegram ID {user.id}。")
@@ -137,10 +153,8 @@ class WebFlow:
                     return
         except errors.SessionPasswordNeededError:
             self.view = {"step": "secret"}
-        except TgError as exc:
-            self.finish("failed", str(exc))
-        except Exception:
-            self.finish("failed", "扫码登录失败，请重新发起登录。")
+        except Exception as exc:
+            fail_task(self, exc, submitted=self.view["step"] == "saving")
 
     async def begin(self):
         if not self.chat:
@@ -187,10 +201,17 @@ class WebFlow:
         elif action == "phone" and step == "choose":
             self.view = {"step": "phone"}
         elif action == "submit" and value:
-            if step == "phone":
-                await self.submit(step, value)
-            else:
-                await asyncio.wait_for(self.submit(step, value), timeout=60)
+            # 同一次提交可能先读取两步验证参数。只有实际发起写请求后才可能结果未知。
+            try:
+                with track_writes() as write:
+                    if step == "phone":
+                        await self.submit(step, value)
+                    else:
+                        await asyncio.wait_for(self.submit(step, value), timeout=60)
+            except RetryableInputError:
+                raise
+            except Exception as exc:
+                fail_task(self, exc, submitted=write.started)
         elif action != "poll":
             raise RetryableInputError("操作状态已更新，请核对页面。")
 

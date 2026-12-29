@@ -17,12 +17,11 @@ import uvicorn
 from starlette.applications import Starlette
 from starlette.responses import JSONResponse, Response
 from starlette.routing import Route
-from telethon import errors
 
-from . import config
+from . import agent_output, config
 from .batch import MAX_LABELS, BatchFlow, automatic_labels, normalize_labels, retry_labels
 from .output import RetryableInputError, TgError, mark_write
-from .webflow import WebFlow
+from .webflow import WebFlow, fail_task
 
 TTL = 300
 BATCH_TTL = 1800
@@ -137,6 +136,11 @@ def _read_task(task_id: str) -> dict:
             status="unknown",
             message="网页任务失去响应，提交结果未知，请核对 Telegram 实际状态，避免重复提交。",
         )
+    for row in [result, *result.get("items", [])]:
+        if not isinstance(row.get("error"), dict):
+            error = agent_output.task_failure(row["status"])
+            if error:
+                row["error"] = error
     return result
 
 
@@ -207,6 +211,8 @@ class AdminPage:
             result.update(account=self.account, operation="transfer" if self.flow.chat else "login")
         if message:
             result["message"] = message
+        if self.flow.failure is not None:
+            result["error"] = self.flow.failure
         path = STATUS_DIR / self.task_id
         config.write_atomic(path, json.dumps(result, ensure_ascii=False))
         return result
@@ -308,20 +314,8 @@ class AdminPage:
                     await self.flow.apply(action, value)
             except RetryableInputError as exc:
                 extra["error"] = str(exc)
-            except TgError as exc:
-                self.flow.finish("failed", str(exc))
-            except errors.FloodWaitError as exc:
-                self.flow.finish("failed", f"Telegram 要求等待 {exc.seconds} 秒。")
-            except errors.RPCError as exc:
-                self.flow.finish("failed", f"Telegram 拒绝了操作（{type(exc).__name__}）。")
-            except Exception:
-                if submitting:
-                    self.flow.finish(
-                        "unknown",
-                        "提交结果未知：连接或保存异常，请核对 Telegram 的实际状态后再操作。",
-                    )
-                else:
-                    self.flow.finish("failed", "连接或保存失败，请核对实际状态后再操作。")
+            except Exception as exc:
+                fail_task(self.flow, exc)
             finally:
                 self.processing = False
                 changed = self.batch and (first or revision != self.flow.revision)

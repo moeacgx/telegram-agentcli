@@ -5,7 +5,7 @@ const batchPage = (() => {
   const decoder = new TextDecoder('utf-8', {fatal: true});
   const states = {
     pending: '待登录', conflict: '标签冲突', completed: '登录成功', failed: '登录失败',
-    skipped: '已跳过', duplicate: '重复账号', active: '登录中'
+    skipped: '已跳过', duplicate: '重复账号', active: '登录中', unknown: '结果待核对'
   };
   let previous = '';
   let selection = 0;
@@ -110,7 +110,7 @@ const batchPage = (() => {
       note.textContent = row.message;
       article.append(note);
     }
-    if (!editable || ['completed', 'duplicate'].includes(row.status)) return article;
+    if (!editable || ['completed', 'duplicate', 'unknown'].includes(row.status)) return article;
     const actions = document.createElement('div');
     actions.className = 'item-actions';
     function button(text, click) {
