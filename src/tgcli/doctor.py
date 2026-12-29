@@ -1,20 +1,10 @@
 """按账号区分本地会话、连接配置和 Telegram 在线授权。"""
 
 import asyncio
-import logging
-import struct
 
-from python_socks import ProxyError
-from telethon import errors
-
-from . import config, policy
+from . import agent_output, config, policy
 from .client import run_with_client
 from .output import TgError, json_pp
-
-# 连接异常可能包含代理地址。诊断只输出固定错误码，不转发底层连接日志。
-_CLIENT_LOG = logging.getLogger(__name__ + ".client")
-_CLIENT_LOG.addHandler(logging.NullHandler())
-_CLIENT_LOG.propagate = False
 
 _MESSAGES = {
     "no_session": "没有本地会话",
@@ -22,6 +12,7 @@ _MESSAGES = {
     "invalid_session": "本地会话格式无效",
     "config_error": "请检查 API 和代理配置",
     "network_error": "无法连接代理或 Telegram",
+    "timeout": "连接或在线授权核对超时",
     "session_expired": "在线授权已失效，请重新登录",
     "permission_denied": "无权诊断该账号",
     "rate_limited": "Telegram 限流，请稍后重试",
@@ -32,7 +23,10 @@ _MESSAGES = {
 
 
 def _failure(label: str, code: str, *, retry_after: int | None = None) -> dict:
-    error = {"code": code, "retryable": code in {"network_error", "rate_limited", "server_error"}}
+    error = {
+        "code": code,
+        "retryable": code in {"network_error", "timeout", "rate_limited", "server_error"},
+    }
     if code == "rate_limited" and retry_after is not None:
         error["retry_after"] = retry_after
     return {
@@ -45,13 +39,12 @@ def _failure(label: str, code: str, *, retry_after: int | None = None) -> dict:
     }
 
 
-async def _authorized(label: str, session: str, timeout: int) -> bool:
+async def _authorized(label: str, session: str, values: dict) -> bool:
     async with run_with_client(
         None,
         account=label,
         session=session,
-        base_logger=_CLIENT_LOG,
-        timeout=timeout,
+        connection=values,
         connection_retries=0,
         request_retries=0,
         raise_last_call_error=True,
@@ -71,8 +64,6 @@ async def _diagnose_one(label: str) -> dict:
 
     try:
         values = config.connection_values()
-        config.require_credentials(values)
-        config.build_proxy(values)
         timeout = config.proxy_timeout(values)
     except (TgError, OSError, UnicodeError):
         return _failure(label, "config_error")
@@ -80,29 +71,12 @@ async def _diagnose_one(label: str) -> dict:
     try:
         # 连接超时之外给在线身份核对留出固定时间，单个账号不会阻塞整批。
         authorized = await asyncio.wait_for(
-            _authorized(label, session, timeout), timeout=timeout + 10
+            _authorized(label, session, values), timeout=timeout + 10
         )
-    except TgError as exc:
-        code = exc.kind if exc.kind in _MESSAGES else "diagnosis_error"
-        return _failure(label, code, retry_after=getattr(exc, "retry_after", None))
-    except (errors.UnauthorizedError, errors.AuthKeyInvalidError, errors.AuthKeyDuplicatedError):
-        return _failure(label, "session_expired")
-    except (errors.ApiIdInvalidError, errors.ApiIdPublishedFloodError):
-        return _failure(label, "config_error")
-    except PermissionError:
-        return _failure(label, "permission_denied")
-    except (OSError, asyncio.TimeoutError, ProxyError):
-        return _failure(label, "network_error")
-    except (ValueError, struct.error):
-        return _failure(label, "invalid_session")
-    except errors.FloodWaitError as exc:
-        return _failure(label, "rate_limited", retry_after=exc.seconds)
-    except errors.ServerError:
-        return _failure(label, "server_error")
-    except errors.RPCError:
-        return _failure(label, "telegram_error")
-    except Exception:
-        return _failure(label, "diagnosis_error")
+    except Exception as exc:
+        error = agent_output.classify(exc)
+        code = error["code"] if error["code"] in _MESSAGES else "diagnosis_error"
+        return _failure(label, code, retry_after=error.get("retry_after"))
     if not authorized:
         return _failure(label, "session_expired")
     return {"account": label, "local": True, "authorized": True, "status": "ok"}

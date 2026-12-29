@@ -235,7 +235,7 @@ def _record(account: str, settings=None) -> dict:
         values = _settings() if settings is None else settings
         return {"session": (values.get(key) or "").strip()}
     except ValueError as exc:
-        raise TgError(f"账号 {account} 的会话文件损坏，请重新登录。") from exc
+        raise TgError(f"账号 {account} 的会话文件损坏，请重新登录。", kind="local_error") from exc
 
 
 def ensure_login_allowed(account: str) -> None:

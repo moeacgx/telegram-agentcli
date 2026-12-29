@@ -1,7 +1,9 @@
 """Telethon client factory and per-invocation lifecycle."""
 
 import contextlib
+import logging
 import os
+import struct
 from collections.abc import AsyncIterator
 
 from telethon import TelegramClient
@@ -10,12 +12,24 @@ from telethon.sessions import StringSession
 from . import config, policy
 from .output import TgError
 
+# 连接失败可能带出代理地址或鉴权信息，交由各入口输出脱敏诊断。
+_CLIENT_LOG = logging.getLogger(__name__ + ".transport")
+_CLIENT_LOG.addHandler(logging.NullHandler())
+_CLIENT_LOG.propagate = False
+
 
 def build_client(
-    session: str | StringSession, api_id: int, api_hash: str, **options
+    session: StringSession, *, connection: dict | None = None, **options
 ) -> TelegramClient:
-    """Build a client with proxy and device identity injected."""
-    kwargs: dict = {"proxy": config.build_proxy()}
+    """API、代理和超时来自同一份配置快照，网页保存只影响后续连接。"""
+    values = config.connection_values() if connection is None else connection
+    api_id, api_hash = config.require_credentials(values)
+    options.setdefault("timeout", config.proxy_timeout(values))
+    options.setdefault("base_logger", _CLIENT_LOG)
+    options.setdefault("raise_last_call_error", True)
+    # 地址族与既有会话一致，避免 SDK 把原数据中心重置到默认节点。
+    options.setdefault("use_ipv6", ":" in (session.server_address or ""))
+    kwargs: dict = {"proxy": config.build_proxy(values)}
     for kw, env in (
         ("device_model", "TELEGRAM_DEVICE_MODEL"),
         ("system_version", "TELEGRAM_SYSTEM_VERSION"),
@@ -33,11 +47,16 @@ async def run_with_client(
     """One short-lived client per invocation: connect → yield → disconnect."""
     label = config.select_account(args.account if args is not None else account)
     rule = policy.check_account(label)
-    api_id, api_hash = config.require_credentials()
     session_str = session or config.load_session(label)
+    if args is None or getattr(args, "json_v1", False):
+        options.setdefault("flood_sleep_threshold", 0)
+    try:
+        saved = StringSession(session_str)
+    except (ValueError, struct.error) as exc:
+        raise TgError("本地会话格式无效，请重新登录。", kind="invalid_session") from exc
     # 连接时 Telethon 会创建推送任务，需要提前传入本账号的会话范围。
     with policy.chat_scope(rule):
-        client = build_client(StringSession(session_str), api_id, api_hash, **options)
+        client = build_client(saved, **options)
         client.tg_account = label
         try:
             await client.connect()

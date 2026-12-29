@@ -5,6 +5,7 @@ import base64
 from contextlib import suppress
 
 import qrcode
+from python_socks import ProxyError
 from qrcode.image.svg import SvgPathImage
 from telethon import errors
 from telethon.sessions import StringSession
@@ -60,16 +61,44 @@ class WebFlow:
             if summary["issues"]:
                 self.view = {"step": "choose", "connection": summary}
                 raise RetryableInputError("请先修复 API 或代理配置。")
-            if not self.snapshot.get("batch"):
-                self.snapshot = await prepare_login(
-                    self.account, self.replace_account, expected_version=self.snapshot["version"]
-                )
         values = config.connection_values()
-        self.client = build_client(
-            StringSession(self.session),
-            *config.require_credentials(values),
-            timeout=config.proxy_timeout(values),
-        )
+        # SDK 的连接超时只覆盖建连。旧身份核对、代理后的握手也必须限时。
+        timeout = config.proxy_timeout(values) + 10
+        await self._initial_request(self._connect(values), timeout=timeout)
+
+    async def _initial_request(self, request, *, timeout=45, sending_code=False):
+        """只恢复登录前的连接步骤，正式登录和转让提交超时须核对实际结果。"""
+        try:
+            return await asyncio.wait_for(request, timeout=timeout)
+        except (
+            asyncio.TimeoutError,
+            asyncio.IncompleteReadError,
+            OSError,
+            ProxyError,
+            errors.InvalidBufferError,
+            errors.ServerError,
+            errors.TimedOutError,
+            errors.AuthKeyNotFound,
+        ) as exc:
+            await self.close()
+            limited = isinstance(exc, errors.InvalidBufferError) and exc.code == 429
+            message = "Telegram 已限流，请稍后再试。" if limited else "连接失败或超时，请检查 API 和代理。"
+            if self.chat:
+                raise TgError(message, kind="rate_limited" if limited else "network_error") from exc
+            await self.begin()
+            if sending_code:
+                message += "验证码可能已发出，请先核对，避免重复申请。"
+            raise RetryableInputError(message) from None
+
+    async def _connect(self, values):
+        if not self.chat and not self.snapshot.get("batch"):
+            self.snapshot = await prepare_login(
+                self.account,
+                self.replace_account,
+                expected_version=self.snapshot["version"],
+                connection=values,
+            )
+        self.client = build_client(StringSession(self.session), connection=values)
         self.client.tg_account = self.account
         await self.client.connect()
 
@@ -151,14 +180,17 @@ class WebFlow:
                 await self.begin()
         elif action == "qr" and step == "choose":
             await self.connect()
-            qr = await self.client.qr_login()
+            qr = await self._initial_request(self.client.qr_login())
             self.scanner = asyncio.create_task(self.scan(qr))
             # 先注册 Telegram 事件监听，再返回二维码。
             await asyncio.sleep(0)
         elif action == "phone" and step == "choose":
             self.view = {"step": "phone"}
         elif action == "submit" and value:
-            await self.submit(step, value)
+            if step == "phone":
+                await self.submit(step, value)
+            else:
+                await asyncio.wait_for(self.submit(step, value), timeout=60)
         elif action != "poll":
             raise RetryableInputError("操作状态已更新，请核对页面。")
 
@@ -168,7 +200,9 @@ class WebFlow:
                 self.phone = value.strip()
                 if not self.client:
                     await self.connect()
-                await self.client.send_code_request(self.phone)
+                await self._initial_request(
+                    self.client.send_code_request(self.phone), sending_code=True
+                )
                 self.view = {"step": "code"}
             elif step == "code":
                 code = value.strip()

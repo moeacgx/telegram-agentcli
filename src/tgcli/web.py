@@ -21,7 +21,7 @@ from telethon import errors
 
 from . import config
 from .batch import MAX_LABELS, BatchFlow, automatic_labels, normalize_labels, retry_labels
-from .output import RetryableInputError, TgError
+from .output import RetryableInputError, TgError, mark_write
 from .webflow import WebFlow
 
 TTL = 300
@@ -60,6 +60,7 @@ def _spawn(data):
         **options,
     )
     with process.stdin, process.stdout:
+        mark_write()
         process.stdin.write(json.dumps(data).encode() + b"\n")
         process.stdin.flush()
         line = process.stdout.readline()
@@ -152,6 +153,7 @@ async def cancel_task(task_id: str) -> dict:
         return result
     marker = STATUS_DIR / f"{task_id}.cancel"
     try:
+        mark_write()
         marker.write_text(str(time.time()), encoding="utf-8")
     except OSError as exc:
         raise TgError("无法写入取消请求，请检查任务目录权限。") from exc

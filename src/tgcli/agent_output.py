@@ -4,15 +4,18 @@ import argparse
 import asyncio
 import re
 
+from python_socks import ProxyError
 from telethon import errors
 
-from .output import TgError
+from .output import AccessDenied, TgError
 
 # 异常原文和 hint 可能含输入、代理地址或登录凭据，只对外提供固定提示。
 _MESSAGES = {
     "invalid_request": "请求参数无效，请核对必填项、格式和目标后重试。",
     "config_error": "配置无效，请检查 Telegram API 和代理设置。",
     "no_session": "账号尚未登录，请先登录。",
+    "invalid_session": "本地会话格式无效，请重新登录。",
+    "local_error": "本地会话记录损坏或无法读取，请核对账号文件。",
     "session_expired": "账号会话已失效，请重新登录。",
     "auth_required": "需要完成账号验证，请由管理员在登录页面操作。",
     "permission_denied": "权限不足，请核对账号和操作权限。",
@@ -37,8 +40,13 @@ def _kind(exc):
         return exc.kind
     if isinstance(exc, (errors.SessionPasswordNeededError, errors.PasswordHashInvalidError)):
         return "auth_required"
-    if isinstance(exc, (errors.UnauthorizedError, errors.AuthKeyError, errors.AuthKeyNotFound)):
+    if isinstance(exc, (errors.UnauthorizedError, errors.AuthKeyError)):
         return "session_expired"
+    if isinstance(exc, errors.AuthKeyNotFound):
+        # 数据中心可能暂时无法识别该会话，单次失败无法判定授权已失效。
+        return "server_error"
+    if isinstance(exc, errors.InvalidBufferError):
+        return "rate_limited" if exc.code == 429 else "network_error"
     if isinstance(
         exc,
         (
@@ -56,7 +64,7 @@ def _kind(exc):
         return "rate_limited"
     if isinstance(exc, (TimeoutError, asyncio.TimeoutError, errors.TimedOutError)):
         return "timeout"
-    if isinstance(exc, OSError):
+    if isinstance(exc, (OSError, asyncio.IncompleteReadError, ProxyError)):
         return "network_error"
     if isinstance(exc, errors.ServerError):
         return "server_error"
@@ -103,7 +111,10 @@ def classify(exc, *, write=False, request_id=None) -> dict:
     if write and code in _UNCERTAIN:
         code = "write_unknown"
     seconds = getattr(exc, "seconds", None) if code == "rate_limited" else None
-    return _error(code, retry_after=seconds, request_id=request_id)
+    result = _error(code, retry_after=seconds, request_id=request_id)
+    if isinstance(exc, AccessDenied):
+        result["message"] = str(exc)
+    return result
 
 
 def _safe_error(error):
@@ -140,7 +151,7 @@ _TASK_MESSAGES = {
     "skipped": "该项已跳过。",
 }
 _FAILED = {*_TASK_MESSAGES, *_MESSAGES, "error", "canceled", "denied", "rejected"}
-_COLLECTIONS = ("results", "accounts", "items", "messages", "chats", "admins", "folders", "links")
+_COLLECTIONS = ("results", "accounts", "items", "messages", "chats", "users", "admins", "folders", "links")
 
 
 def _state(data):
@@ -184,7 +195,8 @@ def _status(data):
                 return "empty"
     if _failed(data):
         return "error"
-    if any(data.get(key) == [] for key in _COLLECTIONS):
+    collections = [data[key] for key in _COLLECTIONS if isinstance(data.get(key), list)]
+    if collections and not any(collections):
         return "empty"
     return "ok"
 

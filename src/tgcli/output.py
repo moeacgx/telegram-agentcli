@@ -2,10 +2,37 @@
 
 import contextlib
 import json
+from contextvars import ContextVar
+from dataclasses import dataclass
 from datetime import datetime
 from typing import Any
 
 from telethon import types
+
+
+@dataclass
+class WriteState:
+    started: bool = False
+
+
+_write_state: ContextVar[WriteState | None] = ContextVar("write_state", default=None)
+
+
+@contextlib.contextmanager
+def track_writes():
+    """并发请求各自记录提交时点，解析目标、授权检查和预览失败仍按只读分类。"""
+    state = WriteState()
+    token = _write_state.set(state)
+    try:
+        yield state
+    finally:
+        _write_state.reset(token)
+
+
+def mark_write() -> None:
+    state = _write_state.get()
+    if state is not None:
+        state.started = True
 
 
 class TgError(Exception):
@@ -18,11 +45,20 @@ class TgError(Exception):
         code: int = 1,
         *,
         kind: str = "invalid_request",
+        retry_after: int | None = None,
     ):
         super().__init__(msg)
         self.hint = hint
         self.code = code
         self.kind = kind
+        self.seconds = retry_after
+
+
+class AccessDenied(TgError):
+    """仅允许公开的授权说明，避免把底层异常或未授权目标写入错误结果。"""
+
+    def __init__(self, message: str):
+        super().__init__(f"权限不足：{message}", code=2, kind="permission_denied")
 
 
 class RetryableInputError(TgError):
