@@ -72,7 +72,9 @@ tg --account work search -1001234567890 launch --sender @alice --json-v1
 
 Use ISO 8601 timestamps with a time zone. The range includes `--since` and excludes `--until`. Dates in results use UTC. Queries preserve unread state. Regular pages contain up to 1–100 results. Cross-chat queries scan in batches and sort each page newest first. Messages identify the `account`, `chat_id` and `message_id`.
 
-Reuse the same account and filters and pass `next_cursor` to `--cursor`, even on an empty page. Check `unverified_replies` and `unavailable_chat_ids` for gaps. For context, request 0–100 messages per side and use `before_cursor` or `after_cursor` to page in either direction. The first page includes the anchor once and returns an empty result for a missing anchor.
+Reuse the same account and filters and pass `next_cursor` to `--cursor`, even on an empty page. Check `unverified_replies` and `unavailable_chat_ids` for gaps. Each batch covers up to 100 chats. When moving to another batch the first and previous batches are checked again. Restart without a cursor if chats have moved. From batch four, `boundary_warning` flags possible gaps from movement across intermediate batches.
+
+For context, request 0–100 messages per side and use `before_cursor` or `after_cursor` to page in either direction. The first page includes the anchor once and returns an empty result for a missing anchor. Legacy `search --json` keeps its message array and `(no matches)` marker. New filters or `--json-v1` return pagination details.
 
 Use the same flags in the Skill script. MCP exposes `telegram_mentions`, `telegram_replies`, `telegram_search` and `telegram_message_context` under `read` with matching arguments such as `account`, `chat`, `message_id`, `sender`, `since`, `until`, `limit` and `cursor`.
 
@@ -199,7 +201,7 @@ tg auto-reply-config pause-all
 tg auto-reply-config resume-all
 ```
 
-Resuming globally respects per-chat takeover and pause rules. Check the latest messages again before submitting. Deduplication uses the actual identity, chat ID and source message ID. Check uncertain results manually.
+Resuming globally respects per-chat takeover and pause rules. Check the latest messages again before submitting. Telegram flood waits apply across the account, while slow mode applies to the chat. Deduplication uses the actual identity, chat ID and source message ID. Check uncertain results manually and reuse the original request ID to look up a saved receipt.
 
 ## Live updates
 

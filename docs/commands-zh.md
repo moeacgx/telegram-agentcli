@@ -72,7 +72,9 @@ tg --account 工作号 search -1001234567890 上线 --sender @alice --json-v1
 
 时间使用带时区的 ISO 8601 格式，含 `--since`、不含 `--until`，结果时间为 UTC。读取不会主动清除未读或提及。普通查询每页 1–100 条。跨会话按批扫描，页内按时间倒序。消息含 `account`、`chat_id` 和 `message_id`。
 
-保留账号和筛选条件，将 `next_cursor` 传给 `--cursor`。空页可能仍有游标，需继续取下一页。留意 `unverified_replies` 和 `unavailable_chat_ids`，分别表示无法核实的回复数量和无法访问的会话。上下文前后各可取 0–100 条，分别传回 `before_cursor`、`after_cursor` 往更早或更新翻页，锚点只出现在首页，锚点缺失返回空结果。
+保留账号和筛选条件，将 `next_cursor` 传给 `--cursor`。空页仍有游标时继续翻页。`unverified_replies` 和 `unavailable_chat_ids` 分别表示无法核实的回复数量和无法访问的会话。每批最多 100 个会话，换批时核对首批和上一批的会话集合。检测到移位时请移除游标重新查询。第四批起 `boundary_warning` 提示中间批次可能有会话移位，汇总时请标出这个限制。
+
+上下文前后各可取 0–100 条，分别传回 `before_cursor`、`after_cursor` 往更早或更新翻页。锚点只出现在首页，锚点缺失返回空结果。旧版 `search --json` 沿用原有的消息数组和 `(no matches)` 空结果标志。新筛选条件和 `--json-v1` 返回带分页信息的结果。
 
 Skill 脚本使用相同参数。MCP 在 `read` 权限下调用 `telegram_mentions`、`telegram_replies`、`telegram_search` 和 `telegram_message_context`，参数用 `account`、`chat`、`message_id`、`sender`、`since`、`until`、`limit` 和 `cursor` 等对应名称。
 
@@ -199,7 +201,7 @@ tg auto-reply-config pause-all
 tg auto-reply-config resume-all
 ```
 
-解除总暂停后，各会话仍遵守自己的开关和接管状态。恢复时重新核对最新消息。已处理的原消息按实际账号、会话和原消息 ID 去重，结果未知时先人工核对。
+解除总暂停后，各会话仍遵守自己的开关和接管状态。恢复时重新核对最新消息。Telegram 的普通限流按账号冷却，群慢速模式按会话冷却。已处理的原消息按实际账号、会话和原消息 ID 去重。结果未知时先人工核对，使用相同请求编号可复查已保存的发送结果。
 
 ## 实时监听
 

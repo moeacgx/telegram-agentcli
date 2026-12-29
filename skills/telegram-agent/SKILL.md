@@ -13,7 +13,7 @@ description: 用 telegram-agentcli 管理多个 Telegram 账号。支持批量�
 
 自动处理结果时加 `--json-v1`，按 `status` 判断 `ok`、`empty`、`partial` 和 `error`。只重试失败且 `retryable=true` 的账号，遇到 `retry_after` 按秒等待。`write_unknown` 先核对原任务和实际消息，确认仍有去重保障时复用原编号及原参数。禁止换编号盲发。
 
-预览发送、设置用户名、改为私密或转让时使用 `--dry-run --json-v1`。核对真实身份、目标会话 ID、接收人和影响范围，预览本身仅供核对。执行时仍使用原账号和已确认的数字 ID。
+预览发送、引用回复、设置用户名、改为私密或转让时使用 `--dry-run --json-v1`。核对真实身份、目标会话 ID、接收人和影响范围，预览本身仅供核对。执行时仍使用原账号和已确认的数字 ID。
 
 ## 选择账号
 

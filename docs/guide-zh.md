@@ -95,7 +95,8 @@ bearer_token_env_var = "TG_MCP_TOKEN"
 
 账号相关工具接受 `account`。`telegram_chats` 支持 `account="工作号,个人号"` 和 `unread_only=true`。
 切换默认账号时调用 `telegram_use_account`。写入、登录和切换使用唯一 `request_id`，取消按任务编号处理。
-同一进程最多缓存 1024 个请求。显式指定账号时按账号和会话隔离。
+同一进程按账号和请求编号最多缓存 1024 个请求。登录会话、参数或授权规则变化后，原编号重试会被拒绝。
+限流后重试会重新核对已解析的会话、接收人和文件夹范围。目标变化时返回 `request_conflict`，请先核对实际目标。
 重试时复用原编号和参数。省略账号的请求在缓存中绑定首次选择的账号，切换默认账号后仍复用首次结果。
 转让时传 `chat_id` 和 `user_id`，`dry_run=true` 可先预览。
 默认通过网页确认。已授权直接提交时可同时传 `confirm=true` 和 `two_factor_secret`，
@@ -128,7 +129,8 @@ bearer_token_env_var = "TG_MCP_TOKEN"
 - 无会话限制的账号还可授权 `folder-links`、`folder-preview`、`folder-share`、`folder-link-edit`、`folder-link-revoke` 和 `folder-join`。受限 Agent 之外的本机管理员负责登录、配置和网页转让。其他动作默认拒绝。
 - 老配置可继续使用原权限。启用授权文件前先登录并核对 ID，给 Agent 进程设置路径后重启。可以用 `tg --agent --account 工作号 chats --json-v1` 核对可见范围。
 
-发送、设置公开用户名、改为私密和转让支持 `--dry-run`。MCP 对应工具传 `dry_run=true`。
+发送、引用回复、设置公开用户名、改为私密和转让支持 `--dry-run`。MCP 对应工具传 `dry_run=true`。
+`telegram_send` 传入 `reply_to` 时检查 `reply` 动作，普通发送检查 `send`。受会话限制的账号不能自动升级普通群，请由管理员先升级并授权新的群 ID。
 预览使用执行时所需的权限，返回实际身份、目标与影响。确认后用相同账号和目标 ID 提交，MCP 写入使用唯一的 `request_id`。
 
 ```sh
@@ -273,6 +275,7 @@ MCP 使用 `telegram_doctor(all_accounts=true)`，Skill 使用相同 CLI 参数�
 | `TELEGRAM_API_ID` / `TELEGRAM_API_HASH` | 可选。在 https://my.telegram.org/apps 获取，两项同时填写或同时留空 |
 | `TELEGRAM_SESSION_STRING` | 兼容已有会话，额外账号使用 `TELEGRAM_SESSION_STRING_<标签>` |
 | `TELEGRAM_PROXY_TYPE/HOST/PORT` | 默认直连。需要代理时同时配置类型、主机和端口，例如 socks5、127.0.0.1、7890 |
+| `TELEGRAM_PROXY_TIMEOUT` | 连接超时秒数，1 到 30，默认 10 |
 | `TELEGRAM_PROXY_USERNAME/PASSWORD/RDNS` | 可选代理认证 / 远程 DNS |
 | `TELEGRAM_DEVICE_MODEL/SYSTEM_VERSION/APP_VERSION` | 可选设备标识（显示在 TG 设置→设备） |
 

@@ -96,7 +96,7 @@ List labels with `telegram_accounts`, pass `account` on individual calls, and us
 `account="work,personal"` with `unread_only=true`. Use a unique `request_id`
 for writes, login and account changes. Cancellation uses the task ID. Reuse the ID and arguments
 for retries within one process (up to 1024 cached requests). Cached calls that
-omit the account retain their original account across default changes. Transfer takes
+omit the account retain their original account across default changes. Changes to the session, arguments, policy or a previously resolved target cause a `request_conflict`. Check the original operation and target before proceeding. Transfer takes
 `chat_id` and `user_id`. Use `dry_run=true` for a preview. For authorized direct
 execution, pass both `confirm=true` and `two_factor_secret`. MCP clients may log
 tool arguments. The Skill can also use `--confirm --2fa-stdin`.
@@ -128,7 +128,8 @@ Use Telegram’s signed chat IDs. The policy checks aliases and usernames after 
 - Accounts without chat restrictions can also grant `folder-links`, `folder-preview`, `folder-share`, `folder-link-edit`, `folder-link-revoke` and `folder-join`. With a policy in place, the local operator handles sign-in, configuration and web transfers. Other actions are denied by default.
 - Existing installations can keep their scopes. Before enabling a policy, sign in and verify the IDs, set the path in the agent environment and restart. Check visibility with `tg --agent --account work chats --json-v1`.
 
-Preview sending, username changes, switching to private and ownership transfers with `--dry-run` or MCP `dry_run=true`.
+Preview sending, replies, username changes, switching to private and ownership transfers with `--dry-run` or MCP `dry_run=true`.
+`telegram_send` requires the `reply` action when `reply_to` is set and `send` otherwise. A chat-restricted account needs the operator to upgrade a basic group first and authorize its new ID.
 Previews check permissions and show the account, target and impact. After approval, use the same account and target ID, with a unique `request_id` for MCP writes.
 
 ```sh
@@ -246,6 +247,7 @@ Environment variables take precedence.
 |---|---|
 | `TELEGRAM_API_ID` / `TELEGRAM_API_HASH` | Optional. Set both values from https://my.telegram.org/apps or leave both blank. |
 | `TELEGRAM_SESSION_STRING` | Existing session, with `_<LABEL>` suffix for named accounts |
+| `TELEGRAM_PROXY_TIMEOUT` | Connection timeout in seconds, 1 to 30, default 10 |
 | `TELEGRAM_PROXY_TYPE/HOST/PORT` | Proxy settings; **required** when Telegram is unreachable directly (e.g. CN networks). Common setup: `socks5` + `127.0.0.1:7890` (Clash) |
 | `TELEGRAM_PROXY_USERNAME/PASSWORD/RDNS` | Optional proxy auth / remote DNS |
 | `TELEGRAM_DEVICE_MODEL/SYSTEM_VERSION/APP_VERSION` | Optional stable device identity |
