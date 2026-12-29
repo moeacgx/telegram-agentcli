@@ -21,18 +21,34 @@ tg login --account 工作号 --web
 
 ## MCP
 
-将以下配置合并到支持 stdio 的 MCP 客户端。示例授权读取和网页登录。连接后可以先问「我登录了哪些 Telegram 账号，当前默认用哪个？」
+### 首选 Streamable HTTP
+
+在本机生成随机令牌，保存到服务端环境变量 `TG_MCP_TOKEN` 和客户端的密钥管理器。启动服务并保持运行。
+
+```sh
+tg-mcp --transport streamable-http --port 8765 --scopes read,login
+```
+
+在同一台电脑的 MCP 客户端里添加 Streamable HTTP 服务，地址填 `http://127.0.0.1:8765/mcp`。
+请求头使用 `Authorization: Bearer <令牌>`，替换为上面保存的令牌。连接后可以问「我登录了哪些 Telegram 账号，当前默认用哪个？」
+
+<details>
+<summary>客户端仅支持 stdio 时使用此配置</summary>
 
 ```json
 {
   "mcpServers": {
     "telegram": {
       "command": "tg-mcp",
-      "args": ["--scopes", "read,login"]
+      "args": ["--transport", "stdio", "--scopes", "read,login"]
     }
   }
 }
 ```
+
+</details>
+
+### 工具权限
 
 默认权限为 `read`。发送消息时增加 `write`，管理公开用户名、私密状态、所有权或文件夹链接时增加 `admin`。例如 `read,login,write,admin` 开放全部工具。`--scopes` 优先于 `TG_MCP_SCOPES`。
 
@@ -49,7 +65,7 @@ tg login --account 工作号 --web
 | 登录任务用 `login`，转让任务用 `admin` | `telegram_task_cancel` |
 
 <details>
-<summary>调用参数、重试与 Streamable HTTP</summary>
+<summary>调用参数与重试</summary>
 
 账号相关工具接受 `account`。`telegram_chats` 支持 `account="工作号,个人号"` 和 `unread_only=true`。
 切换默认账号时调用 `telegram_use_account`。写入、登录和切换使用唯一 `request_id`，取消按任务编号处理。
@@ -58,10 +74,6 @@ tg login --account 工作号 --web
 转让时传 `chat_id` 和 `user_id`，`dry_run=true` 可先预览。
 默认通过网页确认。已授权直接提交时可同时传 `confirm=true` 和 `two_factor_secret`，
 注意 MCP 客户端可能保留参数记录。Skill 也可用 `--confirm --2fa-stdin` 从标准输入读取密码。
-
-要使用 Streamable HTTP，先在环境中设置 `TG_MCP_TOKEN`，再运行
-`tg-mcp --transport streamable-http --port 8765`。客户端连接 `http://127.0.0.1:8765/mcp`，
-请求头使用 `Authorization: Bearer <令牌>`。
 
 </details>
 
