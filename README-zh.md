@@ -57,20 +57,20 @@ tg login --web
 
 打开链接，扫码或用手机号登录，然后运行 `tg chats -u` 查看未读会话。要让 Agent 操作，可以[配置 MCP](docs/guide-zh.md#mcp) 或[安装 Skill](docs/guide-zh.md#skill)。
 
-> **从旧版升级 MCP**　从 v0.10.0 起，无参数的 `tg-mcp` 默认启动本机 HTTP 服务，需要配置 `TG_MCP_TOKEN`。原来由客户端拉起子进程的用户，请在启动参数中加上 `--transport stdio`，或[切换到 HTTP](docs/guide-zh.md#迁移旧版-stdio-配置)。
+> **从旧版升级 MCP**　无参数的 `tg-mcp` 默认启动本机 Streamable HTTP 服务。缺少 `TG_MCP_TOKEN` 时会提示配置并退出。原来由客户端拉起子进程的用户，请在启动参数中加上 `--transport stdio`，或[切换到 HTTP](docs/guide-zh.md#迁移旧版-stdio-配置)。
 
 ## 🗓️ 开发待办
 
-勾选表示已在 **v0.10.1** 实现。点击各项查看验收进度或反馈使用体验。
+以下功能已随 [v0.10.1](https://github.com/moeacgx/telegram-agentcli/releases/tag/v0.10.1) 发布，点击各项查看配置和用法。
 
-- [x] [MCP 默认启动与接入优先使用 Streamable HTTP，兼容 stdio (#8)](https://github.com/moeacgx/telegram-agentcli/issues/8)
-- [x] [网页配置 API 和代理，诊断账号状态 (#9)](https://github.com/moeacgx/telegram-agentcli/issues/9)
-- [x] [按未读提及、回复、发件人和日期检索消息，查看上下文 (#10)](https://github.com/moeacgx/telegram-agentcli/issues/10)
-- [x] [统一错误码、限流等待时间和重试提示 (#11)](https://github.com/moeacgx/telegram-agentcli/issues/11)
-- [x] [多账号监听支持断线补读和进度保存 (#12)](https://github.com/moeacgx/telegram-agentcli/issues/12)
-- [x] [按账号、会话授权，预览写操作 (#13)](https://github.com/moeacgx/telegram-agentcli/issues/13)
-- [x] [Agent 自主回复支持人工接管、限频、去重和暂停 (#14)](https://github.com/moeacgx/telegram-agentcli/issues/14)
-- [x] [Windows、Linux 和 macOS 独立安装包 (#15)](https://github.com/moeacgx/telegram-agentcli/issues/15)
+- [x] [MCP 默认使用 Streamable HTTP，兼容 stdio](docs/guide-zh.md#mcp)
+- [x] [在网页配置 API 和代理，诊断账号状态](docs/guide-zh.md#配置)
+- [x] [查询未读提及和回复，按发件人和时间检索消息，查看上下文](docs/commands-zh.md#提及回复和上下文)
+- [x] [读取结构化结果、错误码、限流等待时间和重试提示](docs/commands-zh.md#agent-结果格式)
+- [x] [监听多个账号，保存进度并在断线后补读](docs/commands-zh.md#实时监听)
+- [x] [按账号、会话和操作授权，预览写操作](docs/guide-zh.md#agent-授权与预览)
+- [x] [配置 Agent 自主回复、人工接管、限频、去重和暂停](docs/commands-zh.md#自主回复与人工接管)
+- [x] [安装 Windows、Linux 和 macOS 独立包](docs/standalone.md)
 
 ## 按需查阅
 

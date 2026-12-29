@@ -4,20 +4,21 @@
 
 ## 快速开始
 
-在运行 Agent 的电脑上准备 Python 3.10+ 和 [uv](https://docs.astral.sh/uv/)。
+**独立包**　从 [GitHub Releases](https://github.com/moeacgx/telegram-agentcli/releases) 下载对应平台的压缩包和同名 `.sha256` 文件。按[独立包指南](standalone.md)校验、解压并配置 `PATH`，然后直接登录。包内自带运行环境。
+
+**源码安装**　在运行 Agent 的电脑上准备 Python 3.10+ 和 [uv](https://docs.astral.sh/uv/)。
 
 ```bash
 git clone --branch main https://github.com/moeacgx/telegram-agentcli.git
 cd telegram-agentcli
 uv tool install -e ".[mcp]"
-tg login --account 工作号 --web
 ```
 
-打开命令返回的完整 `url`，扫码或输入手机号登录。成功后运行 `tg me --account 工作号` 核对身份。要让后续省略账号的命令使用它，运行 `tg use 工作号`。
+仅使用 Skill 或 CLI 时，安装命令可换为 `uv tool install -e .`。首次使用 `uv tool` 时可运行 `uv tool update-shell` 并重启终端和 Agent。
 
-运行 `tg --version` 和 `tg accounts --json` 可以检查安装和已有账号。按客户端支持的方式选择 [MCP](#mcp) 或 [Skill](#skill)。
+**登录**　先用 `tg --version` 和 `tg accounts --json` 检查安装和已有账号。添加账号时，运行 `tg login --account 工作号 --web`，打开返回的完整 `url`。扫码或输入手机号前，可以在网页上[配置 API 和代理](#配置)。
 
-仅使用 Skill 或 CLI 时，安装命令可换为 `uv tool install -e .`。请确保 Agent 能在 `PATH` 中找到相应命令。首次使用 `uv tool` 时可运行 `uv tool update-shell` 并重启终端和 Agent。
+登录后用 `tg me --account 工作号` 核对身份，运行 `tg use 工作号` 可设为默认账号。按客户端支持的方式选择 [MCP](#mcp) 或 [Skill](#skill)。
 
 ## MCP
 
@@ -140,9 +141,9 @@ tg --account 工作号 set-private -1001234567890 --dry-run --json-v1
 
 ## Skill
 
-把仓库中的 [skills/telegram-agent](../skills/telegram-agent/) 整个目录复制到 Agent 的技能目录，保留 `SKILL.md`、`agents/` 和 `scripts/`。以 Codex 为例，默认目录是 `~/.codex/skills/telegram-agent/`。重新加载技能后，可以说「用 `$telegram-agent` 列出工作号的聊天文件夹」。
+把安装包或仓库中的 [skills/telegram-agent](../skills/telegram-agent/) 整个目录复制到 Agent 的技能目录。以 Codex 为例，默认目录是 `~/.codex/skills/telegram-agent/`。重新加载技能后，可以说「用 `$telegram-agent` 列出工作号的聊天文件夹」。
 
-也可以在仓库根目录直接调用脚本，检查 Agent 能否找到 `tg`。
+独立包使用自带的 `tg-skill`，用 `tg-skill accounts --json` 检查入口。源码安装保留 `scripts/`，在仓库根目录直接调用脚本，检查 Agent 能否找到 `tg`。
 
 ```bash
 python skills/telegram-agent/scripts/telegram.py accounts --json
@@ -309,7 +310,7 @@ MCP 使用 `telegram_doctor(all_accounts=true)`，Skill 使用相同 CLI 参数�
 
 ## 待办
 
-- [ ] 通过管理员网页导入 Telegram Desktop 的 `tdata` 并绑定账号标签。首版计划提供网页操作，进度见 [Issue #1](https://github.com/moeacgx/telegram-agentcli/issues/1)。
+- [ ] 在管理员网页导入 Telegram Desktop 的 `tdata`，确认账号和目标标签，遇到同名标签时提示冲突。当前版本可用[扫码或手机号登录](#命令行登录)。
 
 [历史开发里程碑](../ROADMAP.md)
 
