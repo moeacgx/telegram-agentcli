@@ -47,7 +47,7 @@ After I sign in through the browser, run tg doctor --all --json-v1 and give me o
 
 ## Install it yourself
 
-If your release includes a standalone package, follow the [Windows, Linux and macOS installation guide](docs/standalone.md) to verify and extract it. To install from source with Python 3.10+ and [uv](https://docs.astral.sh/uv/), run these commands.
+Download a standalone package from [GitHub Releases](https://github.com/moeacgx/telegram-agentcli/releases) and follow the [Windows, Linux and macOS installation guide](docs/standalone.md) to verify and extract it. To install from source with Python 3.10+ and [uv](https://docs.astral.sh/uv/), run these commands.
 
 ~~~bash
 git clone --branch main https://github.com/moeacgx/telegram-agentcli.git
@@ -58,18 +58,20 @@ tg login --web
 
 Open the complete login URL. Once signed in, try `tg chats -u` to see unread chats. To connect your agent, [configure MCP](docs/guide.md#mcp) or [install the Skill](docs/guide.md#skill).
 
+> **Upgrading MCP** · Starting with v0.10.0, `tg-mcp` defaults to a local HTTP server and requires `TG_MCP_TOKEN`. If your client launches a subprocess, add `--transport stdio` to its arguments or [migrate to HTTP](docs/guide.md#migrating-existing-stdio-clients).
+
 ## 🗓️ Development roadmap
 
-Versions are tentative. Open an issue for progress and acceptance criteria.
+Checked items are implemented in **v0.10.0**. Open each issue to see verification progress or share feedback.
 
-- [ ] **v0.10.0** · [Prefer Streamable HTTP for MCP startup and setup, with stdio compatibility (#8)](https://github.com/moeacgx/telegram-agentcli/issues/8)
-- [ ] **v0.10.0** · [Configure API credentials and proxies in the browser and check account health (#9)](https://github.com/moeacgx/telegram-agentcli/issues/9)
-- [ ] **v0.10.0** · [Find mentions and replies, filter by sender or date and read surrounding messages (#10)](https://github.com/moeacgx/telegram-agentcli/issues/10)
-- [ ] **v0.10.0** · [Standardize error codes, rate limits and retry guidance (#11)](https://github.com/moeacgx/telegram-agentcli/issues/11)
-- [ ] **v0.11.0** · [Resume multi-account monitoring and catch up after disconnects (#12)](https://github.com/moeacgx/telegram-agentcli/issues/12)
-- [ ] **v0.11.0** · [Scope access by account and chat and preview changes (#13)](https://github.com/moeacgx/telegram-agentcli/issues/13)
-- [ ] **v0.12.0** · [Add automatic replies with human takeover, rate limits, deduplication and pause controls (#14)](https://github.com/moeacgx/telegram-agentcli/issues/14)
-- [ ] **Later** · [Standalone packages for Windows, Linux and macOS (#15)](https://github.com/moeacgx/telegram-agentcli/issues/15)
+- [x] [Prefer Streamable HTTP for MCP startup and setup, with stdio compatibility (#8)](https://github.com/moeacgx/telegram-agentcli/issues/8)
+- [x] [Configure API credentials and proxies in the browser and check account health (#9)](https://github.com/moeacgx/telegram-agentcli/issues/9)
+- [x] [Find mentions and replies, filter by sender or date and read surrounding messages (#10)](https://github.com/moeacgx/telegram-agentcli/issues/10)
+- [x] [Standardize error codes, rate limits and retry guidance (#11)](https://github.com/moeacgx/telegram-agentcli/issues/11)
+- [x] [Resume multi-account monitoring and catch up after disconnects (#12)](https://github.com/moeacgx/telegram-agentcli/issues/12)
+- [x] [Scope access by account and chat and preview changes (#13)](https://github.com/moeacgx/telegram-agentcli/issues/13)
+- [x] [Add automatic replies with human takeover, rate limits, deduplication and pause controls (#14)](https://github.com/moeacgx/telegram-agentcli/issues/14)
+- [x] [Standalone packages for Windows, Linux and macOS (#15)](https://github.com/moeacgx/telegram-agentcli/issues/15)
 
 ## Documentation
 

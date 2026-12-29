@@ -46,7 +46,7 @@
 
 ## 自己装也很快
 
-所选版本提供独立安装包时，可按 [Windows、Linux 和 macOS 安装指南](docs/standalone.md) 校验并解压。使用源码安装时，准备好 Python 3.10+ 和 [uv](https://docs.astral.sh/uv/)，在终端运行以下命令。
+从 [GitHub Releases](https://github.com/moeacgx/telegram-agentcli/releases) 下载独立安装包，按 [Windows、Linux 和 macOS 安装指南](docs/standalone.md) 校验并解压即可使用。使用源码安装时，准备好 Python 3.10+ 和 [uv](https://docs.astral.sh/uv/)，在终端运行以下命令。
 
 ~~~bash
 git clone --branch main https://github.com/moeacgx/telegram-agentcli.git
@@ -57,18 +57,20 @@ tg login --web
 
 打开链接，扫码或用手机号登录，然后运行 `tg chats -u` 查看未读会话。要让 Agent 操作，可以[配置 MCP](docs/guide-zh.md#mcp) 或[安装 Skill](docs/guide-zh.md#skill)。
 
+> **从旧版升级 MCP**　从 v0.10.0 起，无参数的 `tg-mcp` 默认启动本机 HTTP 服务，需要配置 `TG_MCP_TOKEN`。原来由客户端拉起子进程的用户，请在启动参数中加上 `--transport stdio`，或[切换到 HTTP](docs/guide-zh.md#迁移旧版-stdio-配置)。
+
 ## 🗓️ 开发待办
 
-版本为计划目标，点击各项查看进度和验收清单。
+勾选表示已在 **v0.10.0** 实现。点击各项查看验收进度或反馈使用体验。
 
-- [ ] **v0.10.0** · [MCP 默认启动与接入优先使用 Streamable HTTP，兼容 stdio (#8)](https://github.com/moeacgx/telegram-agentcli/issues/8)
-- [ ] **v0.10.0** · [网页配置 API 和代理，诊断账号状态 (#9)](https://github.com/moeacgx/telegram-agentcli/issues/9)
-- [ ] **v0.10.0** · [按未读提及、回复、发件人和日期检索消息，查看上下文 (#10)](https://github.com/moeacgx/telegram-agentcli/issues/10)
-- [ ] **v0.10.0** · [统一错误码、限流等待时间和重试提示 (#11)](https://github.com/moeacgx/telegram-agentcli/issues/11)
-- [ ] **v0.11.0** · [多账号监听支持断线补读和进度保存 (#12)](https://github.com/moeacgx/telegram-agentcli/issues/12)
-- [ ] **v0.11.0** · [按账号、会话授权，预览写操作 (#13)](https://github.com/moeacgx/telegram-agentcli/issues/13)
-- [ ] **v0.12.0** · [Agent 自主回复支持人工接管、限频、去重和暂停 (#14)](https://github.com/moeacgx/telegram-agentcli/issues/14)
-- [ ] **后续版本** · [Windows、Linux 和 macOS 独立安装包 (#15)](https://github.com/moeacgx/telegram-agentcli/issues/15)
+- [x] [MCP 默认启动与接入优先使用 Streamable HTTP，兼容 stdio (#8)](https://github.com/moeacgx/telegram-agentcli/issues/8)
+- [x] [网页配置 API 和代理，诊断账号状态 (#9)](https://github.com/moeacgx/telegram-agentcli/issues/9)
+- [x] [按未读提及、回复、发件人和日期检索消息，查看上下文 (#10)](https://github.com/moeacgx/telegram-agentcli/issues/10)
+- [x] [统一错误码、限流等待时间和重试提示 (#11)](https://github.com/moeacgx/telegram-agentcli/issues/11)
+- [x] [多账号监听支持断线补读和进度保存 (#12)](https://github.com/moeacgx/telegram-agentcli/issues/12)
+- [x] [按账号、会话授权，预览写操作 (#13)](https://github.com/moeacgx/telegram-agentcli/issues/13)
+- [x] [Agent 自主回复支持人工接管、限频、去重和暂停 (#14)](https://github.com/moeacgx/telegram-agentcli/issues/14)
+- [x] [Windows、Linux 和 macOS 独立安装包 (#15)](https://github.com/moeacgx/telegram-agentcli/issues/15)
 
 ## 按需查阅
 
