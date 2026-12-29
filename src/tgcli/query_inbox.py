@@ -1,7 +1,9 @@
-"""分批读取跨会话提及和回复，游标记录每个会话尚未读到的位置。"""
+"""分批读取跨会话提及和回复，游标只携带当前批的进度和固定大小的边界摘要。"""
 
+import hashlib
 from collections import defaultdict, deque
 from datetime import datetime, timezone
+from typing import NamedTuple
 
 from telethon import errors, functions, types, utils
 
@@ -12,9 +14,18 @@ _BATCHES = 8
 _MESSAGES = 50
 _PARENT_CHATS = 3
 _UNAVAILABLE = (errors.ChannelPrivateError, errors.ChatAdminRequiredError, errors.PeerIdInvalidError)
+_MOVED = "翻页期间会话列表已变化，无法确认跨批边界，请移除游标重新查询。"
 
 
-def _window(dialogs, full):
+class _Window(NamedTuple):
+    number: int
+    start: int
+    following: int
+    first_digest: int
+    digest: int
+
+
+def _split_window(dialogs, full):
     if not full:
         return dialogs, 0
     # 同一秒内的会话放在同一批。下一批从首个未处理的时间重新定位，跳过置顶。
@@ -29,54 +40,92 @@ def _window(dialogs, full):
 
 def _position(values):
     if not values:
-        return 0, 0, {}
-    # 单个时间戳表示开始下一批；续读当前批时另有下一批时间和各会话的排他上界。
-    if len(values) == 1 and 0 < values[0] < 2**31 - 1:
-        return values[0], 0, {}
-    if 4 <= len(values) <= 2 + 2 * _DIALOGS and len(values) % 2 == 0:
-        start, following = values[:2]
-        pending = dict(zip(values[2::2], values[3::2], strict=True))
+        return None, {}
+    # 只有批次信息时进入下一批，否则按会话 ID 和消息排他上界续读当前批。
+    size = len(_Window._fields)
+    if size <= len(values) <= size + 2 * _DIALOGS and (len(values) - size) % 2 == 0:
+        window = _Window(*values[:size])
+        positions = values[size:]
+        pending = dict(zip(positions[::2], positions[1::2], strict=True))
         if (
-            0 <= start < 2**31 - 1
-            and 0 <= following < (start or 2**31 - 1)
+            window.number > 0
+            and 0 <= window.start < 2**31 - 1
+            and 0 <= window.following < (window.start or 2**31 - 1)
+            and (pending or window.following)
             and all(0 <= offset < 2**31 for offset in pending.values())
         ):
-            return start, following, pending
-    raise TgError("跨会话查询的游标无效。")
+            return window, pending
+    raise TgError("跨会话查询的游标无效或已过期，请移除游标重新查询。")
+
+
+async def _read_dialogs(client, start, limit):
+    dialogs = await client.get_dialogs(
+        limit=limit,
+        offset_date=datetime.fromtimestamp(start + 1, timezone.utc) if start else None,
+        ignore_pinned=bool(start),
+    )
+    full = len(dialogs) == limit
+    if start:
+        dialogs = [d for d in dialogs if d.date and d.date.timestamp() <= start]
+    return dialogs, full
+
+
+async def _snapshot(client, start):
+    dialogs, full = await _read_dialogs(client, start, _DIALOGS + 1)
+    if start and (not dialogs or dialogs[0].date.timestamp() != start):
+        raise TgError(_MOVED)
+    dialogs, following = _split_window(dialogs, full)
+    # 先对整批带标记的会话 ID 排序，批内顺序变化不影响摘要。连同下一批起点一起核对。
+    ids = sorted(d.id for d in dialogs)
+    data = ",".join(map(str, [following, *ids])).encode()
+    digest = int.from_bytes(hashlib.sha256(data).digest()[:16], "big")
+    return dialogs, following, digest
+
+
+async def _check_boundary(client, window):
+    # 刚收到消息的旧会话会移到列表前端，即使上一批和当前起点都没动，也要复核首批。
+    _, _, previous = await _snapshot(client, window.start)
+    if previous != window.digest:
+        raise TgError(_MOVED)
+    if window.start:
+        _, _, first = await _snapshot(client, 0)
+        if first != window.first_digest:
+            raise TgError(_MOVED)
 
 
 async def _dialogs(client, page, cursor, groups, unread):
     from . import policy
 
-    start, following, positions = _position(cursor.position)
-    # StringSession 不保留会话实体。续查时重新取得输入实体，不把 access_hash 写入游标。
-    dialogs = await client.get_dialogs(
-        limit=_DIALOGS * 2 if positions else _DIALOGS + 1,
-        offset_date=datetime.fromtimestamp(start + 1, timezone.utc) if start else None,
-        ignore_pinned=bool(start),
-    )
-    full = len(dialogs) > _DIALOGS
-    if start:
-        dialogs = [d for d in dialogs if d.date and d.date.timestamp() <= start]
+    window, positions = _position(cursor.position)
     if positions:
+        # StringSession 不保留会话实体。续查时重新取得输入实体，不把 access_hash 写入游标。
+        dialogs, _ = await _read_dialogs(client, window.start, _DIALOGS * 2)
         by_id = {d.id: d for d in dialogs}
         # 新消息可能把旧批次中的会话移到了列表最前面。
-        if start and positions.keys() - by_id.keys():
+        if window.start and positions.keys() - by_id.keys():
             recent = await client.get_dialogs(limit=_DIALOGS)
             by_id.update((d.id, d) for d in recent)
         if positions.keys() - by_id.keys():
             raise TgError("翻页期间会话列表已变化，无法定位待查会话，请重新查询。")
         dialogs = [by_id[chat_id] for chat_id in positions]
     else:
-        if start and not any(d.date.timestamp() == start for d in dialogs):
-            raise TgError("翻页期间会话时间边界已变化，请重新查询。")
-        dialogs, following = _window(dialogs, full)
+        start = window.following if window else 0
+        dialogs, following, digest = await _snapshot(client, start)
+        if window:
+            await _check_boundary(client, window)
         if (
             following
             and page.since
             and datetime.fromtimestamp(following, timezone.utc) < page.since
         ):
             following = 0
+        window = _Window(
+            number=window.number + 1 if window else 1,
+            start=start,
+            following=following,
+            first_digest=window.first_digest if window else digest,
+            digest=digest,
+        )
 
     pending = deque()
     for dialog in dialogs:
@@ -94,7 +143,7 @@ async def _dialogs(client, page, cursor, groups, unread):
         else:
             offset = 0
         pending.append((dialog, offset))
-    return start, following, pending
+    return window, pending
 
 
 async def _batch(client, page, dialog, offset, command, unread):
@@ -203,7 +252,7 @@ async def inbox(client, page, command, *, groups, unread=False) -> dict:
             raise TgError("无法确认当前账号的用户 ID。")
         me_id = me.id
     cursor = page.cursor(command, groups, unread, me_id)
-    start, following, pending = await _dialogs(client, page, cursor, groups, unread)
+    window, pending = await _dialogs(client, page, cursor, groups, unread)
     rows = []
     unavailable = []
     unverified = 0
@@ -237,16 +286,22 @@ async def inbox(client, page, command, *, groups, unread=False) -> dict:
             rows.append(row)
 
     next_cursor = None
-    if pending:
+    if pending or window.following:
         positions = [value for dialog, offset in pending for value in (dialog.id, offset)]
-        next_cursor = cursor.encode(start, following, *positions)
-    elif following:
-        next_cursor = cursor.encode(following)
+        next_cursor = cursor.encode(*window, *positions)
+    # 从第四批起，首批与上一批之间存在未复核的批次；同一批的续页也要携带提示。
+    boundary_warning = None
+    if window.number > 3:
+        boundary_warning = (
+            "换批时仅复核了首批和上一批。无法确认中间批次是否有会话跨界移动，"
+            "结果可能不完整。"
+        )
     rows.sort(key=lambda row: (row["date"], row["chat_id"], row["message_id"]), reverse=True)
     return page.result(
         rows,
         next_cursor,
         scan_limited=bool(next_cursor and len(rows) < page.limit),
+        boundary_warning=boundary_warning,
         unverified_replies=unverified,
         unavailable_chat_ids=unavailable,
     )

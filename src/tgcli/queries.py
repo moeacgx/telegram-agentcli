@@ -187,13 +187,19 @@ async def _search(client, page, *, chat, query, sender):
     )
 
 
-async def _side(client, entity, page, cursor, edge, direction, count):
+async def _side(client, entity, page, cursor, anchor_id, edge, direction, count):
     if not count or (direction > 0 and edge == _MAX_ID):
         return [], None
     newer = direction > 0
-    batch = await client.get_messages(entity, offset_id=edge, reverse=newer, limit=count + 1)
+    # 换向可能跨过首页锚点，为它多留一位，并保留一条预读消息判断是否有下一页。
+    crosses_anchor = (anchor_id - edge) * direction > 0
+    limit = count + 2 if crosses_anchor else count + 1
+    batch = await client.get_messages(entity, offset_id=edge, reverse=newer, limit=limit)
     # 向后读到最新消息时 Telegram 可能补入锚点或更早的消息。
     batch = [msg for msg in batch if (msg.id - edge) * direction > 0]
+    # 锚点恰好是预读消息时也一并越过。游标按原始消息推进，避免空页停在锚点前。
+    if crosses_anchor and any(msg.id == anchor_id for msg in batch[: count + 1]):
+        count += 1
     token = None
     if len(batch) > count:
         extra = batch[count]
@@ -202,7 +208,8 @@ async def _side(client, entity, page, cursor, edge, direction, count):
         )
         if not past_end:
             token = cursor.encode(direction * batch[count - 1].id)
-    return [msg for msg in batch[:count] if page.contains(msg)], token
+    rows = [msg for msg in batch[:count] if msg.id != anchor_id and page.contains(msg)]
+    return rows, token
 
 
 async def _context(client, page, *, chat, message_id, before, after):
@@ -224,10 +231,10 @@ async def _context(client, page, *, chat, message_id, before, after):
 
     # 负游标向更早翻，正游标向更新翻。每次从边界之外读取，锚点只在首页加入。
     older, before_cursor = await _side(
-        client, entity, page, cursor, edge, -1, before if position <= 0 else 0
+        client, entity, page, cursor, message_id, edge, -1, before if position <= 0 else 0
     )
     newer, after_cursor = await _side(
-        client, entity, page, cursor, edge, 1, after if position >= 0 else 0
+        client, entity, page, cursor, message_id, edge, 1, after if position >= 0 else 0
     )
     # 总条数不足以展示两侧时，先取离锚点最近的消息，余量让给另一侧。
     room = page.limit - len(anchor)

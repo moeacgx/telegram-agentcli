@@ -213,6 +213,9 @@ async def cmd_search(args) -> None:
         entity = await resolve_chat(client, args.chat)
         await policy.check_chat(client, entity)
         msgs = await client.get_messages(entity, search=args.query, limit=args.n)
+        if not msgs:
+            print("(no matches)")
+            return
         print(json_pp([m.to_dict() for m in msgs]))
 
 
