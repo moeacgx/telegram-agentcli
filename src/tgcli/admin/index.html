@@ -6,6 +6,7 @@
   <title>管理员验证 · telegram-agentcli</title>
   <link rel="stylesheet" href="/page.css">
   <script src="/batch.js" defer></script>
+  <script src="/connection.js" defer></script>
   <script src="/page.js" defer></script>
 </head>
 <body>
@@ -44,12 +45,73 @@
         <div id="items"></div>
         <button data-action="finish" class="primary" hidden>结束批次</button>
       </div>
+      <div id="connection" hidden>
+        <b id="connection-state"></b>
+        <p id="connection-issues"></p>
+        <p id="connection-source"></p>
+        <p id="connection-env"></p>
+        <button id="configure" data-action="configure">配置 API 和代理 · 检查连接</button>
+      </div>
+      <form id="connection-form" hidden autocomplete="off" spellcheck="false" autocapitalize="none">
+        <div class="connection-heading">
+          <label for="api-mode">Telegram API</label>
+          <a href="https://my.telegram.org/apps" target="_blank" rel="noopener noreferrer">申请自定义 API ↗</a>
+        </div>
+        <select id="api-mode">
+          <option value="keep">沿用当前 API</option>
+          <option value="builtin">内置 API（清除自定义凭据）</option>
+          <option value="custom">使用自定义 API</option>
+        </select>
+        <fieldset id="custom-api" hidden disabled>
+          <label for="api-id">API ID</label>
+          <input id="api-id" inputmode="numeric" maxlength="16" required>
+          <label for="api-hash">API Hash</label>
+          <input id="api-hash" type="password" maxlength="64" required placeholder="32 位十六进制字符">
+        </fieldset>
+        <label for="proxy-mode">代理</label>
+        <select id="proxy-mode">
+          <option value="keep">沿用当前代理设置</option>
+          <option value="direct">直连（清除代理和鉴权）</option>
+          <option value="socks5">SOCKS5</option>
+          <option value="socks4">SOCKS4</option>
+          <option value="http">HTTP</option>
+        </select>
+        <fieldset id="custom-proxy" hidden disabled>
+          <div class="proxy-address">
+            <label>主机<input id="proxy-host" required maxlength="253" placeholder="IP 地址或域名"></label>
+            <label>端口<input id="proxy-port" required inputmode="numeric" maxlength="8"></label>
+          </div>
+          <label for="proxy-user">用户名（可选）</label>
+          <input id="proxy-user" maxlength="255">
+          <label id="proxy-secret-label">密码（可选）
+            <input id="proxy-secret" type="password" maxlength="255">
+          </label>
+          <p>重新设置代理时，留空会清除原来的鉴权信息。</p>
+        </fieldset>
+        <label for="proxy-timeout">连接超时（1–30 秒）</label>
+        <input id="proxy-timeout" inputmode="numeric" maxlength="8" placeholder="留空沿用当前设置，默认 10 秒">
+        <fieldset id="remote-auth" hidden disabled>
+          <label for="config-code">远程管理授权码</label>
+          <p id="code-file"></p>
+          <input id="config-code" type="password" autocomplete="off" maxlength="64" required>
+        </fieldset>
+        <p>点击后按上方代理设置或直连方式，与 api.telegram.org:443 建立安全连接。检查时无需登录，也不会发送验证码。</p>
+        <button type="button" id="config-check">检查连接</button>
+        <p id="config-result" role="status"></p>
+        <fieldset id="config-save">
+          <label class="config-confirm">
+            <input type="checkbox" id="config-confirm" required>
+            我确认将上述设置以明文写入共享配置文件，影响使用它的所有账号。
+          </label>
+          <button type="submit" class="primary">保存并返回登录</button>
+        </fieldset>
+      </form>
       <div id="choices" hidden>
         <button data-action="qr"><b>扫码登录</b><span>在已登录的手机上打开 Telegram 扫码</span></button>
         <button data-action="phone"><b>手机号登录</b><span>输入国际区号和手机号，接收登录验证码</span></button>
       </div>
       <img id="qr" alt="Telegram 登录二维码" hidden>
-      <form hidden autocomplete="off">
+      <form id="login-form" hidden autocomplete="off">
         <label for="value" id="label"></label>
         <input id="value" required maxlength="1024" autocomplete="off">
         <button id="submit" type="submit"></button>

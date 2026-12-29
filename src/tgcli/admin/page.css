@@ -21,7 +21,7 @@ section {
 h1 { font-size: 26px; margin: 4px 0 12px; line-height: 1.35; }
 p { color: #516478; white-space: pre-line; overflow-wrap: anywhere; margin: 8px 0; }
 #account { margin: 0; color: #066899; font-size: 14px; font-weight: 600; }
-button, input { color: inherit; background: white; border: 1px solid #cdd8e5; padding: 12px 16px; font: inherit; border-radius: 10px; width: 100%; }
+button, input, select { color: inherit; background: white; border: 1px solid #cdd8e5; padding: 12px 16px; font: inherit; border-radius: 10px; width: 100%; }
 button { cursor: pointer; }
 button:hover { border-color: #066899; background: #f5fbff; }
 :focus-visible { outline: 3px solid #5eb5e0; outline-offset: 2px; }
@@ -32,13 +32,25 @@ button:disabled { cursor: wait; opacity: .65; }
 b { display: block; font-size: 16px; }
 #choices span, aside { font-size: 14px; color: #516478; }
 form { margin-top: 20px; }
-input { margin: 6px 0 16px; font-size: 16px; }
+input, select { margin: 6px 0 16px; font-size: 16px; }
 #submit, .primary { background: #066899; border-color: #066899; color: white; font-weight: 600; }
 #submit:hover, .primary:hover { background: #045883; }
 #qr { display: block; width: min(100%, 262px); height: auto; margin: 10px auto; }
 footer button { width: auto; border: 0; color: #075886; padding: 6px 0; margin-top: 18px; }
 [data-action="cancel"] { color: #96502e; margin-left: auto; }
 #error { color: #ab3626; }
+#connection { margin-top: 16px; padding: 14px; border-radius: 10px; background: #f3f6fa; }
+#connection p, #connection-form p, #configure { font-size: 14px; }
+#connection-issues { color: #ab3626; }
+#configure, #config-check, .connection-heading a { color: #075886; }
+#configure { padding: 7px 12px; }
+#connection-form fieldset { margin: 0; padding: 0; border: 0; min-width: 0; }
+.connection-heading, .config-confirm { display: flex; justify-content: space-between; gap: 10px; }
+.proxy-address { display: grid; grid-template-columns: minmax(0, 2fr) minmax(94px, 1fr); gap: 10px; }
+#config-check { margin: 4px 0 12px; }
+#config-result { color: #176649; }
+.config-confirm { margin-bottom: 16px; }
+#config-confirm { flex: none; width: 18px; height: 18px; margin: 3px 0; accent-color: #066899; }
 aside { padding: 16px 6px; }
 #drop { background: #f5fbff; border: 1px dashed #609cc1; color: #075886; padding: 24px 8px; }
 #drop.dragging { background: #dcf1ff; border-style: solid; }

@@ -38,15 +38,21 @@ def _seconds_until(qr) -> float:
         return 120.0
 
 
-async def prepare_login(account: str, replace_account: bool) -> dict:
+async def prepare_login(
+    account: str, replace_account: bool, *, expected_version: str | None = None
+) -> dict:
     snapshot = config.login_snapshot(account)
+    # 网页允许先修复连接配置。联网核对旧身份之前，先确认仍是发起时的会话。
+    if expected_version is not None and snapshot["version"] != expected_version:
+        raise TgError(f"登录期间账号 {account} 已发生变化，请核对后重新发起登录。")
     legacy = snapshot.pop("legacy", "")
     if replace_account:
         return {"version": snapshot["version"]}
     if legacy:
         # 旧配置只有会话字符串，先向 Telegram 核对原身份。
+        options = {"timeout": config.proxy_timeout()} if expected_version is not None else {}
         try:
-            async with run_with_client(None, account=account, session=legacy) as client:
+            async with run_with_client(None, account=account, session=legacy, **options) as client:
                 me = await client.get_me()
         except (
             ValueError,

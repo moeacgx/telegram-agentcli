@@ -10,9 +10,10 @@ from telethon import errors
 from telethon.sessions import StringSession
 
 from . import config
-from .auth import _seconds_until
+from .auth import _seconds_until, prepare_login
 from .client import build_client
 from .output import RetryableInputError, TgError
+from .web_config import ConnectionEditor, connection_summary
 
 
 def qr_image(url: str) -> str:
@@ -21,12 +22,14 @@ def qr_image(url: str) -> str:
 
 
 class WebFlow:
-    def __init__(self, account, chat, user, session=None, snapshot=None):
+    def __init__(self, account, chat, user, session=None, snapshot=None, replace_account=False):
         self.account = account
         self.chat = chat
         self.user = user
         self.session = session
         self.snapshot = snapshot
+        self.replace_account = replace_account
+        self.editor = None
         self.client = None
         self.scanner = None
         self.view = {"step": "start"}
@@ -37,6 +40,9 @@ class WebFlow:
         self.finished.set()
 
     async def close(self):
+        if self.editor:
+            self.editor.close()
+            self.editor = None
         if self.scanner:
             # 手机已经确认扫码时，等待身份核对和会话保存完成。
             if self.view["step"] != "saving":
@@ -49,7 +55,21 @@ class WebFlow:
             self.client = None
 
     async def connect(self):
-        self.client = build_client(StringSession(self.session), *config.require_credentials())
+        if not self.chat:
+            summary = connection_summary()
+            if summary["issues"]:
+                self.view = {"step": "choose", "connection": summary}
+                raise RetryableInputError("请先修复 API 或代理配置。")
+            if not self.snapshot.get("batch"):
+                self.snapshot = await prepare_login(
+                    self.account, self.replace_account, expected_version=self.snapshot["version"]
+                )
+        values = config.connection_values()
+        self.client = build_client(
+            StringSession(self.session),
+            *config.require_credentials(values),
+            timeout=config.proxy_timeout(values),
+        )
         self.client.tg_account = self.account
         await self.client.connect()
 
@@ -95,7 +115,7 @@ class WebFlow:
 
     async def begin(self):
         if not self.chat:
-            self.view = {"step": "choose"}
+            self.view = {"step": "choose", "connection": connection_summary()}
             return
         from .management import prepare_transfer
 
@@ -105,7 +125,7 @@ class WebFlow:
         )
         self.view = {"step": "transfer", "target": info}
 
-    async def apply(self, action: str, value: str):
+    async def apply(self, action: str, value: str | dict):
         step = self.view["step"]
         if action == "cancel":
             await self.close()
@@ -113,10 +133,22 @@ class WebFlow:
                 self.finish("cancelled", "操作已取消。")
         elif action == "open" and step == "start":
             await self.begin()
-        elif action == "back" and step in {"qr", "phone", "code"}:
+        elif action == "configure" and step == "choose":
+            summary = connection_summary()
+            self.editor = ConnectionEditor(remote=summary["remote"])
+            self.view = {"step": "configure", "connection": summary}
+            if self.editor.path:
+                self.view["code_file"] = self.editor.path.name
+        elif action in {"config_check", "config_save"} and step == "configure":
+            await self.editor.submit(value, save=action == "config_save")
+            if action == "config_save":
+                await self.close()
+                await self.begin()
+                self.view["message"] = "共享配置已保存，请选择登录方式。"
+        elif action == "back" and step in {"qr", "phone", "code", "configure"}:
             await self.close()
             if not self.finished.is_set():
-                self.view = {"step": "choose"}
+                await self.begin()
         elif action == "qr" and step == "choose":
             await self.connect()
             qr = await self.client.qr_login()

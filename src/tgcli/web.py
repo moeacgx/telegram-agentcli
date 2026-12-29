@@ -20,7 +20,6 @@ from starlette.routing import Route
 from telethon import errors
 
 from . import config
-from .auth import prepare_login
 from .batch import MAX_LABELS, BatchFlow, automatic_labels, normalize_labels, retry_labels
 from .output import RetryableInputError, TgError
 from .webflow import WebFlow
@@ -48,8 +47,13 @@ def _spawn(data):
         options = {"creationflags": subprocess.CREATE_NO_WINDOW}
     else:
         options = {"start_new_session": True}
+    command = (
+        [sys.executable, "--internal-web"]
+        if getattr(sys, "frozen", False)
+        else [sys.executable, "-m", "tgcli.web"]
+    )
     process = subprocess.Popen(
-        [sys.executable, "-m", "tgcli.web"],
+        command,
         stdin=subprocess.PIPE,
         stdout=subprocess.PIPE,
         stderr=subprocess.DEVNULL,
@@ -71,14 +75,16 @@ async def launch(
     account=None, chat=None, user=None, *, session=None, replace_account=False
 ) -> dict:
     account = config.select_account(account)
-    config.require_credentials()
     snapshot = None
     if chat is not None:
+        config.require_credentials()
         if not chat.strip() or not user or not user.strip():
             raise TgError("转让需要会话和接收人。")
         session = session or config.load_session(account)
     else:
-        snapshot = await prepare_login(account, replace_account)
+        # 只固定本地版本，等管理员配置好 API 和代理后再联网核对旧身份。
+        snapshot = {"version": config.login_snapshot(account)["version"]}
+        session = None
     # 通过匿名管道固定发起转让时的账号会话，不受后续默认账号切换或重新登录影响。
     params = {
         "account": account,
@@ -86,6 +92,7 @@ async def launch(
         "user": user,
         "session": session,
         "snapshot": snapshot,
+        "replace_account": replace_account,
     }
     return await asyncio.to_thread(_spawn, params)
 
@@ -93,7 +100,6 @@ async def launch(
 async def launch_batch(
     labels: list[str], retry_task_id: str | None = None, *, count: int | None = None
 ) -> dict:
-    config.require_credentials()
     if count is not None:
         if labels or retry_task_id is not None:
             raise TgError("按数量自动命名时，请省略标签列表和重试编号。")
@@ -227,6 +233,7 @@ class AdminPage:
             "index.html": "text/html",
             "page.js": "text/javascript",
             "batch.js": "text/javascript",
+            "connection.js": "text/javascript",
             "page.css": "text/css",
         }
         if name not in content_type:
@@ -248,7 +255,8 @@ class AdminPage:
         try:
             data = json.loads(raw)
             action, value = data["action"], data.get("value", "")
-            if not isinstance(action, str) or not isinstance(value, str):
+            expected = dict if action in ("config_check", "config_save") else str
+            if not isinstance(action, str) or not isinstance(value, expected):
                 return Response(status_code=400)
         except (ValueError, KeyError, TypeError):
             return Response(status_code=400)
@@ -267,6 +275,8 @@ class AdminPage:
             auth = request.headers.get("authorization", "").encode()
             if not key or not secrets.compare_digest(auth, f"Bearer {key}".encode()):
                 return Response(status_code=403)
+            if isinstance(value, dict) and self.flow.view["step"] != "configure":
+                return Response(status_code=409)
             if action == "submit" and generation != self.generation:
                 return Response(status_code=409)
             if self.batch and action not in {"open", "poll"}:
@@ -448,10 +458,15 @@ async def serve(params):
             await running
 
 
-if __name__ == "__main__":
+def main() -> None:
+    """源码入口和冻结版 --internal-web 共用同一条标准输入管道。"""
     try:
         asyncio.run(serve(json.loads(sys.stdin.buffer.readline())))
     except TgError as exc:
         announce({"error": str(exc)})
     except (ValueError, OverflowError, OSError):
         announce({"error": "请检查任务目录权限或固定代理的 TG_WEB_PORT 配置。"})
+
+
+if __name__ == "__main__":
+    main()
