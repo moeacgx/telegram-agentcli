@@ -9,12 +9,20 @@ from telethon import types
 
 
 class TgError(Exception):
-    """Command error carrying an optional fix hint and exit code."""
+    """命令错误，退出码和跨入口的错误分类独立传递。"""
 
-    def __init__(self, msg: str, hint: str | None = None, code: int = 1):
+    def __init__(
+        self,
+        msg: str,
+        hint: str | None = None,
+        code: int = 1,
+        *,
+        kind: str = "invalid_request",
+    ):
         super().__init__(msg)
         self.hint = hint
         self.code = code
+        self.kind = kind
 
 
 class RetryableInputError(TgError):
