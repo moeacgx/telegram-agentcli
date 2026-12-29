@@ -17,13 +17,11 @@ import uvicorn
 from starlette.applications import Starlette
 from starlette.responses import JSONResponse, Response
 from starlette.routing import Route
-from telethon import errors
 
-from . import config
-from .auth import prepare_login
+from . import agent_output, config
 from .batch import MAX_LABELS, BatchFlow, automatic_labels, normalize_labels, retry_labels
-from .output import RetryableInputError, TgError
-from .webflow import WebFlow
+from .output import RetryableInputError, TgError, mark_write
+from .webflow import WebFlow, fail_task
 
 TTL = 300
 BATCH_TTL = 1800
@@ -48,14 +46,20 @@ def _spawn(data):
         options = {"creationflags": subprocess.CREATE_NO_WINDOW}
     else:
         options = {"start_new_session": True}
+    command = (
+        [sys.executable, "--internal-web"]
+        if getattr(sys, "frozen", False)
+        else [sys.executable, "-m", "tgcli.web"]
+    )
     process = subprocess.Popen(
-        [sys.executable, "-m", "tgcli.web"],
+        command,
         stdin=subprocess.PIPE,
         stdout=subprocess.PIPE,
         stderr=subprocess.DEVNULL,
         **options,
     )
     with process.stdin, process.stdout:
+        mark_write()
         process.stdin.write(json.dumps(data).encode() + b"\n")
         process.stdin.flush()
         line = process.stdout.readline()
@@ -71,14 +75,16 @@ async def launch(
     account=None, chat=None, user=None, *, session=None, replace_account=False
 ) -> dict:
     account = config.select_account(account)
-    config.require_credentials()
     snapshot = None
     if chat is not None:
+        config.require_credentials()
         if not chat.strip() or not user or not user.strip():
             raise TgError("转让需要会话和接收人。")
         session = session or config.load_session(account)
     else:
-        snapshot = await prepare_login(account, replace_account)
+        # 只固定本地版本，等管理员配置好 API 和代理后再联网核对旧身份。
+        snapshot = {"version": config.login_snapshot(account)["version"]}
+        session = None
     # 通过匿名管道固定发起转让时的账号会话，不受后续默认账号切换或重新登录影响。
     params = {
         "account": account,
@@ -86,6 +92,7 @@ async def launch(
         "user": user,
         "session": session,
         "snapshot": snapshot,
+        "replace_account": replace_account,
     }
     return await asyncio.to_thread(_spawn, params)
 
@@ -93,7 +100,6 @@ async def launch(
 async def launch_batch(
     labels: list[str], retry_task_id: str | None = None, *, count: int | None = None
 ) -> dict:
-    config.require_credentials()
     if count is not None:
         if labels or retry_task_id is not None:
             raise TgError("按数量自动命名时，请省略标签列表和重试编号。")
@@ -130,6 +136,11 @@ def _read_task(task_id: str) -> dict:
             status="unknown",
             message="网页任务失去响应，提交结果未知，请核对 Telegram 实际状态，避免重复提交。",
         )
+    for row in [result, *result.get("items", [])]:
+        if not isinstance(row.get("error"), dict):
+            error = agent_output.task_failure(row["status"])
+            if error:
+                row["error"] = error
     return result
 
 
@@ -146,6 +157,7 @@ async def cancel_task(task_id: str) -> dict:
         return result
     marker = STATUS_DIR / f"{task_id}.cancel"
     try:
+        mark_write()
         marker.write_text(str(time.time()), encoding="utf-8")
     except OSError as exc:
         raise TgError("无法写入取消请求，请检查任务目录权限。") from exc
@@ -199,6 +211,8 @@ class AdminPage:
             result.update(account=self.account, operation="transfer" if self.flow.chat else "login")
         if message:
             result["message"] = message
+        if self.flow.failure is not None:
+            result["error"] = self.flow.failure
         path = STATUS_DIR / self.task_id
         config.write_atomic(path, json.dumps(result, ensure_ascii=False))
         return result
@@ -227,6 +241,7 @@ class AdminPage:
             "index.html": "text/html",
             "page.js": "text/javascript",
             "batch.js": "text/javascript",
+            "connection.js": "text/javascript",
             "page.css": "text/css",
         }
         if name not in content_type:
@@ -248,7 +263,8 @@ class AdminPage:
         try:
             data = json.loads(raw)
             action, value = data["action"], data.get("value", "")
-            if not isinstance(action, str) or not isinstance(value, str):
+            expected = dict if action in ("config_check", "config_save") else str
+            if not isinstance(action, str) or not isinstance(value, expected):
                 return Response(status_code=400)
         except (ValueError, KeyError, TypeError):
             return Response(status_code=400)
@@ -267,6 +283,8 @@ class AdminPage:
             auth = request.headers.get("authorization", "").encode()
             if not key or not secrets.compare_digest(auth, f"Bearer {key}".encode()):
                 return Response(status_code=403)
+            if isinstance(value, dict) and self.flow.view["step"] != "configure":
+                return Response(status_code=409)
             if action == "submit" and generation != self.generation:
                 return Response(status_code=409)
             if self.batch and action not in {"open", "poll"}:
@@ -296,20 +314,8 @@ class AdminPage:
                     await self.flow.apply(action, value)
             except RetryableInputError as exc:
                 extra["error"] = str(exc)
-            except TgError as exc:
-                self.flow.finish("failed", str(exc))
-            except errors.FloodWaitError as exc:
-                self.flow.finish("failed", f"Telegram 要求等待 {exc.seconds} 秒。")
-            except errors.RPCError as exc:
-                self.flow.finish("failed", f"Telegram 拒绝了操作（{type(exc).__name__}）。")
-            except Exception:
-                if submitting:
-                    self.flow.finish(
-                        "unknown",
-                        "提交结果未知：连接或保存异常，请核对 Telegram 的实际状态后再操作。",
-                    )
-                else:
-                    self.flow.finish("failed", "连接或保存失败，请核对实际状态后再操作。")
+            except Exception as exc:
+                fail_task(self.flow, exc)
             finally:
                 self.processing = False
                 changed = self.batch and (first or revision != self.flow.revision)
@@ -448,10 +454,15 @@ async def serve(params):
             await running
 
 
-if __name__ == "__main__":
+def main() -> None:
+    """源码入口和冻结版 --internal-web 共用同一条标准输入管道。"""
     try:
         asyncio.run(serve(json.loads(sys.stdin.buffer.readline())))
     except TgError as exc:
         announce({"error": str(exc)})
     except (ValueError, OverflowError, OSError):
         announce({"error": "请检查任务目录权限或固定代理的 TG_WEB_PORT 配置。"})
+
+
+if __name__ == "__main__":
+    main()

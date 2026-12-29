@@ -16,6 +16,8 @@ Use `folder-share` to create a link. To keep an existing URL, use `folder-link-e
 
 ## REST API
 
+Errors retain the legacy `code` and expose the shared `error_code`. When `retryable` is true, wait `retry_after` seconds if provided and reuse the original parameters and `request_id`. After a timeout or `result_unknown` (`write_unknown`), check the original task and folder state before attempting another write.
+
 `tg-api` listens on `127.0.0.1:8767`. Choose a random token and enter the same value at both Bash prompts. Run both terminals on the same machine.
 
 **Terminal 1** · `tg-api`

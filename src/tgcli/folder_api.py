@@ -13,7 +13,7 @@ from starlette.responses import JSONResponse
 from starlette.routing import Route, Router
 
 from . import config, folder_links, folder_sync
-from .api_tasks import ApiError, execute_once, public_error, task_info
+from .api_tasks import ApiError, execute_once, public_error, task_error, task_info
 from .client import run_with_client
 from .http_common import header_authorized, port_arg
 from .output import TgError
@@ -89,7 +89,7 @@ async def _payload(request):
     body = bytearray()
     async for chunk in request.stream():
         if len(body) + len(chunk) > 65536:
-            raise ApiError(413, "too_large", "请求体超过 64 KiB。")
+            raise ApiError(413, "too_large", "请求体超过 64 KiB。", error_code="invalid_request")
         body.extend(chunk)
     try:
         data = json.loads(body)
@@ -140,15 +140,23 @@ class FolderAPI:
         scope["app"] = self
         try:
             if not header_authorized(scope, self.token):
-                raise ApiError(401, "unauthorized", "访问令牌无效。")
+                raise ApiError(401, "unauthorized", "访问令牌无效。", error_code="auth_required")
             await self.router(scope, receive, send)
             return
         except HTTPException as exc:
-            error = ApiError(exc.status_code, "invalid_route", "请检查接口路径和请求方法。")
-        except asyncio.TimeoutError:
-            error = ApiError(504, "timeout", "请求超时，请用原请求编号重试。", True)
+            error = ApiError(
+                exc.status_code,
+                "invalid_route",
+                "请检查接口路径和请求方法。",
+                error_code="invalid_request",
+            )
         except Exception as exc:
-            error = public_error(exc)
+            # 任务内部的 ApiError 已完成分类，外层超时或断开连接仍需关联原任务。
+            task = scope.get("state", {}).get("folder_task")
+            if task and not isinstance(exc, ApiError):
+                error = task_error(exc, *task)
+            else:
+                error = public_error(exc)
         response = JSONResponse(error.body, error.status, headers={"Cache-Control": "no-store"})
         await response(scope, receive, send)
 
@@ -179,7 +187,12 @@ class FolderAPI:
         ) as client:
             me = await client.get_me()
             if not me:
-                raise ApiError(409, "login_required", "账号授权已失效，请重新登录。")
+                raise ApiError(
+                    409,
+                    "login_required",
+                    "账号授权已失效，请重新登录。",
+                    error_code="session_expired",
+                )
             identity = {"account": account, "user_id": me.id}
             if operation == "account":
                 current = config.select_account() == account
@@ -187,15 +200,16 @@ class FolderAPI:
             if not reading and data["user_id"] != me.id:
                 raise ApiError(409, "identity_changed", "账号对应的用户已变化，请重新选择账号。")
 
-            async def call():
+            async def write(task_id, state):
+                request.state.folder_task = (task_id, data["request_id"], state)
                 return await _operate(client, operation, path, data)
 
             # 同一 Telegram 用户可能绑定多个标签，按真实身份串行读改写。
             async with self.locks[me.id]:
                 if reading or operation in ("preview", "preview_folder"):
-                    result = await call()
+                    result = await _operate(client, operation, path, data)
                     return {**identity, **result}
-                return await execute_once(identity, operation, path, data, call)
+                return await execute_once(identity, operation, path, data, write)
 
 
 def main():

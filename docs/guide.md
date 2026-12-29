@@ -19,19 +19,44 @@ Connect your agent through [MCP](#mcp) or install the [Skill](#skill). For just 
 
 ## MCP
 
-### Recommended transport · Streamable HTTP
+### Streamable HTTP by default
 
-Generate a random token locally. Store it in the server's `TG_MCP_TOKEN` environment variable and in the client's secret store. Start the server and leave it running.
+Generate a random token locally and keep it in your secret store. Set `TG_MCP_TOKEN` in the server's environment and leave the server running.
+For example, in PowerShell 7.1+ you can enter the token with masked input and start the default read-only server.
 
-```sh
-tg-mcp --transport streamable-http --port 8765 --scopes read,login
+```powershell
+$env:TG_MCP_TOKEN = Read-Host "Local MCP token" -MaskInput
+tg-mcp
 ```
 
+You can also set `TG_MCP_TOKEN` in the [server configuration file](#configuration) and run `tg-mcp`. For web sign-in through MCP, use
+`tg-mcp --scopes read,login` or its explicit form `tg-mcp --transport streamable-http --port 8765 --scopes read,login`.
+
 On the same machine, add a Streamable HTTP server at `http://127.0.0.1:8765/mcp` in your MCP client.
-Set the `Authorization: Bearer <token>` header using the saved token. Once connected, ask “Which Telegram accounts are available and which one is the default?”
+Send `Authorization: Bearer <token>` with every request. For Codex, use this TOML configuration.
+
+```toml
+[mcp_servers.telegram]
+url = "http://127.0.0.1:8765/mcp"
+bearer_token_env_var = "TG_MCP_TOKEN"
+```
+
+Make the same token available to the client process. The PowerShell assignment above applies only to this shell and processes it starts afterwards.
+The server exits before binding if the token is missing or blank. For HTTP 401, check that the client sends the correct Bearer token.
+
+After connecting, use `tools/list` to find `telegram_context`. Call it with `tools/call` and arguments `{"account":"work"}`.
+Check `account`, `scopes` and the sign-in status. Passing `{}` selects the current default account. Both transports use the same account and permission rules.
+
+### Migrating existing stdio clients
+
+Check `command` and `args` before upgrading. Both bare `tg-mcp` and invocations with only `--scopes` now start HTTP.
+Even if the child process inherits a token, a client waiting for a stdio handshake can time out.
+
+- To switch to HTTP, disable the old subprocess entry, start the server once and connect using the URL and token above.
+- To keep stdio, add `"--transport", "stdio"` to `args` and keep your existing scope arguments. This mode needs no HTTP token.
 
 <details>
-<summary>Configuration for clients that only support stdio</summary>
+<summary>Example stdio configuration for reading and web sign-in</summary>
 
 ```json
 {
@@ -53,9 +78,10 @@ The default scope is `read`. Add `write` for sending messages and `admin` to man
 | Scope | Tools |
 | --- | --- |
 | Account and permission lookup | `telegram_accounts`, `telegram_context` |
-| `read` | `telegram_chats`, `telegram_history`, `telegram_admins` |
+| `read` | `telegram_chats`, `telegram_history`, `telegram_admins`, `telegram_doctor` |
+| `read` | `telegram_mentions`, `telegram_replies`, `telegram_search`, `telegram_message_context` |
 | `login` | `telegram_login`, `telegram_login_batch`, `telegram_use_account` |
-| `write` | `telegram_send` |
+| `write` | `telegram_send`, `telegram_auto_reply` |
 | `admin` | `telegram_set_username`, `telegram_set_private`, `telegram_transfer_owner` |
 | `read` / `admin` | `telegram_folder_preview` |
 | `admin` | `telegram_folder_share`, `telegram_folder_links`, `telegram_folder_link_edit`, `telegram_folder_link_revoke`, `telegram_folder_join` |
@@ -70,12 +96,46 @@ List labels with `telegram_accounts`, pass `account` on individual calls, and us
 `account="work,personal"` with `unread_only=true`. Use a unique `request_id`
 for writes, login and account changes. Cancellation uses the task ID. Reuse the ID and arguments
 for retries within one process (up to 1024 cached requests). Cached calls that
-omit the account retain their original account across default changes. Transfer takes
+omit the account retain their original account across default changes. Changes to the session, arguments, policy or a previously resolved target cause a `request_conflict`. Check the original operation and target before proceeding. Transfer takes
 `chat_id` and `user_id`. Use `dry_run=true` for a preview. For authorized direct
 execution, pass both `confirm=true` and `two_factor_secret`. MCP clients may log
 tool arguments. The Skill can also use `--confirm --2fa-stdin`.
 
 </details>
+
+## Agent permissions and previews
+
+Use `tg accounts --json`, `tg --account work me` and `tg --account work chats --json` to verify the label, user ID and chat IDs.
+Save the following JSON locally and point `TG_AGENT_POLICY` at its absolute path. Replace the sample IDs with your own.
+
+```json
+{
+  "accounts": {
+    "work": {
+      "user_id": 10001,
+      "chats": [-1001234567890],
+      "actions": ["accounts", "me", "chats", "hist", "search", "context", "send"]
+    }
+  }
+}
+```
+
+Each label is bound to the actual Telegram user ID. Omit `chats` to allow all chats for that account, or use an empty array to deny all chats.
+Use Telegram’s signed chat IDs. The policy checks aliases and usernames after resolution. Each call reloads the file and rejects invalid rules.
+
+- MCP checks both `--scopes` and the policy. The Skill invokes `tg --agent`. Direct `tg` commands are for the local operator. Folder REST uses its own `TG_API_TOKEN`. Clients with unrestricted shell access can also run the operator CLI.
+- Actions use CLI names. Supported actions are `accounts`, `me`, `use`, `doctor`, `chats`, `hist`, `admins`, `search`, `mentions`, `replies`, `context`, `listen`, `send`, `reply`, `auto-reply`, `set-username`, `set-private` and `transfer-owner`. MCP maps `telegram_context` to `me` and `telegram_message_context` to `context`.
+- Accounts without chat restrictions can also grant `folder-links`, `folder-preview`, `folder-share`, `folder-link-edit`, `folder-link-revoke` and `folder-join`. With a policy in place, the local operator handles sign-in, configuration and web transfers. Other actions are denied by default.
+- Existing installations can keep their scopes. Before enabling a policy, sign in and verify the IDs, set the path in the agent environment and restart. Check visibility with `tg --agent --account work chats --json-v1`.
+
+Preview sending, replies, username changes, switching to private and ownership transfers with `--dry-run` or MCP `dry_run=true`.
+`telegram_send` requires the `reply` action when `reply_to` is set and `send` otherwise. A chat-restricted account needs the operator to upgrade a basic group first and authorize its new ID.
+Previews check permissions and show the account, target and impact. After approval, use the same account and target ID, with a unique `request_id` for MCP writes.
+
+```sh
+tg --agent --account work send -1001234567890 "Looking into it" --dry-run --json-v1
+tg --account work set-private -1001234567890 --dry-run --json-v1
+```
 
 ## Skill
 
@@ -170,7 +230,16 @@ To deliberately bind an existing label to another Telegram ID, use
 ## Configuration
 
 Run `tg login --web` with the built-in Telegram API credentials (API ID 6).
-To use your own API credentials or a proxy, copy `.env.example` to
+Agents can open the same temporary page with `telegram_login` (MCP `login` scope) or `login` (Skill).
+
+1. Before scanning the QR code or entering a phone number, keep the current API, choose the built-in API, or [apply for credentials](https://my.telegram.org/apps) and enter both API ID and hash.
+2. Keep the current proxy, connect directly or select SOCKS4, SOCKS5 or HTTP. The connection check makes a timed TLS handshake to `api.telegram.org:443` through the proposed route. Sign-in or diagnostics verify account authorization separately.
+3. Confirm the impact and save. All accounts sharing the file use these values on their next connection. Other entries are preserved. A remote page also needs the temporary code from the file shown on the host. Enter secrets only on the administrator page. Manage environment overrides on the host.
+
+Use `tg --account work doctor --json-v1` for one account or `tg doctor --all --json-v1` for all accounts.
+MCP supports `telegram_doctor(all_accounts=true)` and the Skill accepts the same CLI arguments. Check `local`, `authorized` and `error.code` for each account. An unknown authorization state (e.g. network failure) is `null`. Expired authorization is `false`. One failure preserves the other results.
+
+To configure a new installation manually, copy `.env.example` to
 `~/.config/telegram-agentcli/.env`. The CLI, MCP server and Skill share these settings.
 Environment variables take precedence.
 
@@ -178,6 +247,7 @@ Environment variables take precedence.
 |---|---|
 | `TELEGRAM_API_ID` / `TELEGRAM_API_HASH` | Optional. Set both values from https://my.telegram.org/apps or leave both blank. |
 | `TELEGRAM_SESSION_STRING` | Existing session, with `_<LABEL>` suffix for named accounts |
+| `TELEGRAM_PROXY_TIMEOUT` | Connection timeout in seconds, 1 to 30, default 10 |
 | `TELEGRAM_PROXY_TYPE/HOST/PORT` | Proxy settings; **required** when Telegram is unreachable directly (e.g. CN networks). Common setup: `socks5` + `127.0.0.1:7890` (Clash) |
 | `TELEGRAM_PROXY_USERNAME/PASSWORD/RDNS` | Optional proxy auth / remote DNS |
 | `TELEGRAM_DEVICE_MODEL/SYSTEM_VERSION/APP_VERSION` | Optional stable device identity |
@@ -192,10 +262,8 @@ Use a different label if an environment variable pins the current session.
 
 - **`AuthKeyDuplicatedError`** — two live clients share one session. Run
   `tg logout` then `tg login --qr` to create a fresh one.
-- **`FloodWaitError`** — Telegram rate limit; the CLI waits up to 60s
-  automatically, longer waits are reported.
-- **"cannot reach Telegram"** — check the proxy (e.g. Clash on
-  `127.0.0.1:7890`) and `TELEGRAM_PROXY_*` in `.env`.
+- **`FloodWaitError`** — Interactive commands may wait up to 60 seconds automatically. With `--json-v1`, MCP, the administrator page or folder REST, flood waits are reported directly. Wait `retry_after` seconds when provided and retry only eligible items.
+- **Connection failure** — Check the network and proxy on the sign-in page, then inspect each account with `tg doctor --all --json-v1`.
 
 ## Try asking your agent
 
@@ -207,7 +275,7 @@ Use a different label if an environment variable pins the current session.
 | Preview a channel transfer to `@example_user` so I can check the recipient. | Shows the channel and recipient for review | MCP / Skill |
 | List my chat folders, including shared folders. | Runs `tg folders` | Skill |
 
-**MCP** exposes 20 tools with configurable scopes. The **Skill** uses the full local command set, including group creation, invitations, folders and media. The **CLI** works in your shell and scripts. All three share account labels and login state.
+**MCP** exposes tools with configurable scopes. The **Skill** invokes `tg --agent`. The **CLI** works in your shell and scripts. All three share account labels and login state.
 
 ## Planned work
 

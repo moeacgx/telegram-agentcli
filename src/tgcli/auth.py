@@ -9,9 +9,9 @@ from datetime import datetime, timezone
 from telethon import errors
 from telethon.sessions import StringSession
 
-from . import config
+from . import config, policy
 from .client import build_client, run_with_client
-from .output import TgError, json_pp
+from .output import TgError, json_pp, mark_write
 
 _MAX_QR_REFRESHES = 5
 
@@ -38,18 +38,28 @@ def _seconds_until(qr) -> float:
         return 120.0
 
 
-async def prepare_login(account: str, replace_account: bool) -> dict:
+async def prepare_login(
+    account: str, replace_account: bool, *, expected_version: str | None = None, connection=None
+) -> dict:
     snapshot = config.login_snapshot(account)
+    # 网页允许先修复连接配置。联网核对旧身份之前，先确认仍是发起时的会话。
+    if expected_version is not None and snapshot["version"] != expected_version:
+        raise TgError(f"登录期间账号 {account} 已发生变化，请核对后重新发起登录。")
     legacy = snapshot.pop("legacy", "")
     if replace_account:
         return {"version": snapshot["version"]}
     if legacy:
         # 旧配置只有会话字符串，先向 Telegram 核对原身份。
         try:
-            async with run_with_client(None, account=account, session=legacy) as client:
+            async with run_with_client(
+                None, account=account, session=legacy, connection=connection
+            ) as client:
                 me = await client.get_me()
+        except TgError as exc:
+            if exc.kind != "invalid_session":
+                raise
+            me = None
         except (
-            ValueError,
             errors.UnauthorizedError,
             errors.AuthKeyInvalidError,
             errors.AuthKeyDuplicatedError,
@@ -74,8 +84,7 @@ async def _save_session(args, client) -> None:
 
 
 async def _qr_login(args) -> None:
-    api_id, api_hash = config.require_credentials()
-    client = build_client(StringSession(), api_id, api_hash)
+    client = build_client(StringSession())
     await client.connect()
     try:
         qr = await client.qr_login()
@@ -103,8 +112,7 @@ async def _qr_login(args) -> None:
 
 
 async def _phone_login(args) -> None:
-    api_id, api_hash = config.require_credentials()
-    client = build_client(StringSession(), api_id, api_hash)
+    client = build_client(StringSession())
     await client.connect()
     try:
         phone = args.phone or input("Phone number (international format, e.g. +86138...): ")
@@ -162,14 +170,15 @@ async def cmd_logout(args) -> None:
     account = config.select_account(args.account)
     session = config.load_session(account)
     async with run_with_client(args, session=session) as client:
+        mark_write()
         if not await client.log_out():
-            raise TgError(f"Telegram 尚未确认账号 {account} 已退出。")
+            raise TgError(f"Telegram 尚未确认账号 {account} 已退出。", kind="write_unknown")
     config.clear_login(account, session)
     print(f"账号 {account} 已退出。")
 
 
 async def cmd_accounts(args) -> None:
-    data = config.list_accounts()
+    data = policy.visible_accounts(config.list_accounts())
     if args.json:
         print(json_pp(data))
         return
@@ -186,11 +195,13 @@ async def cmd_accounts(args) -> None:
 
 async def use_account(account: str, *, session: str | None = None) -> dict:
     label = config.normalize_account(account)
+    policy.check_account(label)
     session = session or config.load_session(label)
     async with run_with_client(None, account=label, session=session) as client:
         me = await client.get_me()
     if not me or config.load_session(label) != session:
-        raise TgError(f"账号 {label} 已失效或发生变化，请重新核对。")
+        raise TgError(f"账号 {label} 已失效或发生变化，请重新核对。", kind="session_expired")
+    mark_write()
     config.set_default(label)
     return {"account": label, "user_id": me.id, "username": me.username}
 

@@ -1,5 +1,6 @@
 """本地 REST 写请求的持久化去重和结果查询。"""
 
+import asyncio
 import hashlib
 import json
 import re
@@ -7,34 +8,51 @@ import re
 from telethon import errors
 
 from . import config
-from .folder_sync import SyncConflict
-from .output import TgError
+from .agent_output import classify
+from .output import TgError, track_writes
 
 _TASKS = config.STATE_DIR / "api-tasks"
 _ACTIVE = set()
 
 
 class ApiError(Exception):
-    def __init__(self, status, code, message, retryable=False):
+    def __init__(self, status, code, message, retryable=False, *, error_code=None):
         self.status = status
         self.body = {"success": False, "error": message, "code": code, "retryable": retryable}
+        self.body["error_code"] = error_code or code
         super().__init__(message)
 
 
-def public_error(exc):
+def public_error(exc, *, write=False, request_id=None):
+    """保留 REST 的旧码，分类更细时在 error_code 提供统一码。"""
     if isinstance(exc, ApiError):
         return exc
-    if isinstance(exc, SyncConflict):
-        return ApiError(409, "sync_conflict", str(exc), True)
-    if isinstance(exc, TgError):
-        return ApiError(400, "invalid_request", str(exc))
-    if isinstance(exc, errors.FloodError):
-        return ApiError(429, "rate_limited", "Telegram 限流，请稍后重试。", True)
-    if isinstance(exc, (errors.ServerError, errors.TimedOutError, OSError, TimeoutError)):
-        return ApiError(503, "unavailable", "服务暂时不可用，请按原参数重试。", True)
-    if isinstance(exc, errors.RPCError):
-        return ApiError(409, "telegram_error", f"Telegram 拒绝操作（{type(exc).__name__}）。")
-    return ApiError(500, "internal_error", "文件夹服务处理异常，请核对任务状态。")
+
+    detail = classify(exc, write=write, request_id=request_id)
+    code = detail["code"]
+    if code == "sync_conflict":
+        status, legacy = 409, "sync_conflict"
+    elif code == "write_unknown":
+        status, legacy = 409, "result_unknown"
+    elif code == "rate_limited":
+        status, legacy = 429, "rate_limited"
+    elif isinstance(exc, asyncio.TimeoutError):
+        status, legacy = 504, "timeout"
+    elif code in {"network_error", "server_error", "timeout"}:
+        status, legacy = 503, "unavailable"
+    elif isinstance(exc, errors.RPCError):
+        status, legacy = 409, "telegram_error"
+    elif code == "permission_denied":
+        status, legacy = 403, "permission_denied"
+    elif code == "internal_error":
+        status, legacy = 500, "internal_error"
+    else:
+        status, legacy = 400, "invalid_request"
+    error = ApiError(status, legacy, detail["message"], detail["retryable"], error_code=code)
+    for key in ("retry_after", "request_id"):
+        if key in detail:
+            error.body[key] = detail[key]
+    return error
 
 
 def _digest(data):
@@ -55,6 +73,9 @@ def task_info(task_id):
         raise ApiError(404, "task_missing", "未找到该文件夹任务。")
     if task["status"] == "processing" and task_id not in _ACTIVE:
         task["status"] = "unknown"
+    if task["status"] == "unknown":
+        request_id = (task["result"] or {}).get("request_id")
+        task["result"] = _unknown(task_id, request_id).body
     return {key: task[key] for key in ("task_id", "status", "result")}
 
 
@@ -73,32 +94,49 @@ async def execute_once(identity, operation, path, data, call):
         if previous["status"] == "completed":
             return previous["result"]
         if creating and previous["status"] in ("processing", "unknown"):
-            raise _unknown(task_id)
+            raise _unknown(task_id, request_id)
 
     def record(status, result):
         task = {"task_id": task_id, "fingerprint": fingerprint, "status": status, "result": result}
         config.write_atomic(_TASKS / task_id, json.dumps(task, ensure_ascii=False))
 
+    def record_error(exc, write):
+        error = task_error(exc, task_id, request_id, write)
+        status = "unknown" if error.body["error_code"] == "write_unknown" else "failed"
+        record(status, error.body)
+        return error
+
     record("processing", None)
     _ACTIVE.add(task_id)
     try:
-        response = await call()
-        result = {**identity, **response, "task_id": task_id}
-        record("completed", result)
-        return result
+        with track_writes() as write:
+            response = await call(task_id, write)
+    except asyncio.CancelledError:
+        # 预读会话和文件夹时超时可重试，实际提交之后才需要人工核对。
+        record_error(asyncio.TimeoutError(), write)
+        raise
     except Exception as exc:
-        error = public_error(exc)
-        # 创建操作在断线前可能已被接受，禁止因响应丢失而重复创建或换链。
-        if creating and error.status >= 500:
-            error = _unknown(task_id)
-        error.body["task_id"] = task_id
-        record("unknown" if error.body["code"] == "result_unknown" else "failed", error.body)
-        raise error from None
+        raise record_error(exc, write) from None
+    else:
+        result = {**identity, **response, "task_id": task_id}
+        try:
+            record("completed", result)
+        except OSError:
+            # Telegram 已返回，保留 processing 记录，避免创建操作因落盘失败而重放。
+            raise _unknown(task_id, request_id) from None
+        return result
     finally:
         _ACTIVE.discard(task_id)
 
 
-def _unknown(task_id):
-    error = ApiError(409, "result_unknown", "创建结果未确认，请刷新文件夹或链接列表核对。")
+def _unknown(task_id, request_id):
+    error = public_error(TgError("写入结果未知", kind="write_unknown"), request_id=request_id)
+    error.body["task_id"] = task_id
+    return error
+
+
+def task_error(exc, task_id, request_id, write):
+    """持久化记录与外层超时响应都关联同一任务，按实际提交进度分类。"""
+    error = public_error(exc, write=write.started, request_id=request_id)
     error.body["task_id"] = task_id
     return error

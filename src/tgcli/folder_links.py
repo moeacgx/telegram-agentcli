@@ -5,10 +5,11 @@ from urllib.parse import parse_qs, urlsplit
 
 from telethon import errors, functions, types, utils
 
+from . import policy
 from .client import run_with_client
 from .dialogs import _filter_title, _find_filter, _get_filters
 from .management import _public_usernames
-from .output import TgError, json_pp
+from .output import TgError, json_pp, mark_write
 
 
 def _slug(link: str) -> str:
@@ -79,10 +80,14 @@ def _chat_info(chat_id, entity):
     }
 
 
-def _can_share(entity, row):
+def _active_chat(entity):
     if not isinstance(entity, (types.Channel, types.Chat)) or entity.left:
         return False
-    if isinstance(entity, types.Chat) and (entity.deactivated or entity.migrated_to):
+    return not isinstance(entity, types.Chat) or not (entity.deactivated or entity.migrated_to)
+
+
+def _can_share(entity, row):
+    if not _active_chat(entity):
         return False
     if entity.creator or (entity.admin_rights and entity.admin_rights.invite_users):
         return True
@@ -115,16 +120,22 @@ async def _share_peers(client, folder, chats):
     rows = {key: _chat_info(key, entities.get(key)) for key in peers}
     selected = _select(rows, chats)
     skipped = [key for key in selected if not _can_share(entities.get(key), rows[key])]
+    if (chats is not None or len(skipped) == len(selected)) and any(
+        _active_chat(entities.get(key)) for key in skipped
+    ):
+        raise TgError("当前账号缺少分享所选会话的邀请权限。", kind="permission_denied")
     if skipped and chats is not None:
         raise TgError(f"指定的会话无法分享，请检查邀请权限和成员状态：{skipped}")
     allowed = [peers[key] for key in selected if key not in skipped]
     if not allowed:
         raise TgError("没有可分享的会话，请检查群组或频道的邀请权限。")
+    policy.pin_target("chats", *sorted(utils.get_peer_id(peer) for peer in allowed))
     return allowed, skipped
 
 
 async def share(client, folder: str | int, title: str = "", chats=None):
     target = await _find_filter(client, folder)
+    policy.pin_target("folder", target.id)
     if isinstance(target, types.DialogFilter):
         categories = (
             "contacts",
@@ -139,6 +150,7 @@ async def share(client, folder: str | int, title: str = "", chats=None):
         if target.exclude_peers or any(getattr(target, name) for name in categories):
             raise TgError("文件夹含自动分类或排除规则，请先用指定会话创建独立文件夹再分享。")
     peers, skipped = await _share_peers(client, target, chats)
+    mark_write()
     result = await client(
         functions.chatlists.ExportChatlistInviteRequest(
             types.InputChatlistDialogFilter(target.id), title, peers
@@ -165,6 +177,7 @@ async def links(client, folder: str | int):
 async def _owned_link(client, folder, link):
     slug = _slug(link)
     target = await _find_filter(client, folder)
+    policy.pin_target("folder", target.id)
     invites = await _invites(client, target)
     if not any(_slug(invite.url) == slug for invite in invites):
         raise TgError("该账号在指定文件夹中没有这个分享链接，请用 folder-links 核对。")
@@ -178,6 +191,7 @@ async def edit(client, folder: str | int, link: str, title=None, chats=None):
     peers = None
     if chats is not None:
         peers, _ = await _share_peers(client, target, chats)
+    mark_write()
     invite = await client(
         functions.chatlists.EditExportedInviteRequest(
             types.InputChatlistDialogFilter(target.id), slug, title=title, peers=peers
@@ -188,13 +202,14 @@ async def edit(client, folder: str | int, link: str, title=None, chats=None):
 
 async def revoke(client, folder: str | int, link: str):
     target, slug = await _owned_link(client, folder, link)
+    mark_write()
     deleted = await client(
         functions.chatlists.DeleteExportedInviteRequest(
             types.InputChatlistDialogFilter(target.id), slug
         )
     )
     if not deleted:
-        raise TgError("Telegram 尚未确认撤销，请用 folder-links 核对。")
+        raise TgError("Telegram 尚未确认撤销，请用 folder-links 核对。", kind="write_unknown")
     return {**_folder_info(target), "revoked": True}
 
 
@@ -233,7 +248,10 @@ async def join(client, link: str, chats=None):
     slug = _slug(link)
     info, rows, entities = await _check_invite(client, slug)
     selected = _select(rows, chats)
+    policy.pin_target("chats", *sorted(selected))
     pending = [key for key in selected if not rows[key]["already_added"]]
+    # 选择不变时，管理员中途退出的群也不能在重试中被自动重新加入。
+    policy.pin_target("pending", *sorted(pending))
     if not pending and not info["already_added"]:
         raise TgError("该链接没有可添加的会话。")
     if pending:
@@ -242,6 +260,7 @@ async def join(client, link: str, chats=None):
             peers = [utils.get_input_peer(entities[key]) for key in pending]
         except (KeyError, TypeError):
             raise TgError("无法获取所选会话的加入信息，请重新预览链接。") from None
+        mark_write()
         updates = await client(functions.chatlists.JoinChatlistInviteRequest(slug, peers))
         for update in getattr(updates, "updates", []):
             if isinstance(update, types.UpdateDialogFilter) and isinstance(

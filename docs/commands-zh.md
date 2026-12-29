@@ -2,7 +2,34 @@
 
 [首页](../README-zh.md) · [安装与账号管理](guide-zh.md) · [文件夹分享与同步](folders-zh.md)
 
-用 `tg <命令> --help` 查看参数。指定账号时，在命令前加 `--account 标签`。
+用 `tg <命令> --help` 查看参数。指定账号时，在命令前加 `--account 标签`。以 Agent 身份核对授权时使用 [`tg --agent`](guide-zh.md#agent-授权与预览)。
+
+## Agent 结果格式
+
+`tg` 和 Skill 的脚本都支持在命令前后加 `--json-v1`。原有 `--json` 继续供已有脚本使用。
+`tg-mcp --json-v1` 对工具结果使用同一格式。MCP 工具调用异常会返回 `isError=true` 和结构化错误。
+
+```sh
+tg --account 工作号 chats -u --json-v1
+tg --account 工作号,个人号 chats --json-v1
+```
+
+以下示例依次是成功、空结果、参数错误、权限不足和限流。`retry_after` 单位是秒，等待时间未知时省略该字段。
+
+```jsonl
+{"version":1,"status":"ok","account":"工作号","data":[{"id":123,"name":"示例"}]}
+{"version":1,"status":"empty","account":"工作号","data":[]}
+{"version":1,"status":"error","error":{"code":"invalid_request","message":"请求参数无效，请核对必填项、格式和目标后重试。","retryable":false}}
+{"version":1,"status":"error","error":{"code":"permission_denied","message":"权限不足，请核对账号和操作权限。","retryable":false}}
+{"version":1,"status":"error","error":{"code":"rate_limited","message":"Telegram 已限流，请等待 37 秒后重试。","retryable":true,"retry_after":37}}
+```
+
+多账号部分失败时 `status=partial`，保留 `data.results` 或 `data.accounts` 里的每个账号结果。即使退出码非零也要读取标准输出。只对可重试的失败项重试。
+`session_expired` 需要重新登录，`config_error` 需要检查本机配置。`write_unknown` 时先核对任务和实际消息。仍在同一服务进程且去重记录有效时，使用原账号、原参数和原 `request_id`，避免重复提交。
+网页登录用 `login --web`，仅把首次返回的临时链接交给管理员。持续监听每行返回一个 JSON 对象。
+网页任务的错误见 `data.error`，批量登录按 `data.items[].error` 查看。提交中的任务失去心跳超过 60 秒会报告 `write_unknown`，请用原 `task_id` 复查。
+
+批量转发、邀请和导入联系人按 `data.results` 核对每一项，`not_attempted` 表示还未提交邀请的用户。联系人导入的 `client_id` 从 0 起算，`contact_unmatched` 表示没有匹配用户，仅对 `retry_contacts` 列出的行重试。
 
 ## 基础
 
@@ -10,12 +37,13 @@
 |---|---|
 | `tg me` | 查看自己的账号信息 |
 | `tg login --web` | 在临时网页扫码或用手机号登录 |
+| `tg doctor [--all]` | 诊断指定账号或全部账号的本地记录、配置、网络与在线授权 |
 | `tg login-batch [标签 ...]` | [批量添加账号](guide-zh.md#批量添加账号)，支持 `--count` 自动命名、`--file` 和 `--retry` |
 | `tg task-status <任务编号>` | 查询网页操作结果 |
 | `tg task-cancel <任务编号>` | 取消等待中的网页操作 |
 | `tg chats [关键词]` | 会话列表；`-t user/group/channel`、`-u` 只看未读、`--archived` |
 | `tg hist <会话> [条数] [--full] [--media]` | 最近消息（默认 10 条）；`--full` 不截断全文，`--media` 只看媒体消息 |
-| `tg send <会话> <文本...>` | 发消息；`-p md/html` |
+| `tg send <会话> <文本...>` | 发消息，支持 `-p md/html`、`--dry-run` 预览 |
 | `tg reply <会话> <消息id> <文本...>` | 引用回复 |
 | `tg edit <会话> <消息id> <新文本>` | 编辑自己发的消息 |
 | `tg del <会话> <id...>` | 删消息（双方撤回） |
@@ -23,13 +51,35 @@
 | `tg dl <会话> <消息id> [-o 路径]` | 下载媒体（默认 `~/Downloads/telegram_<会话>_<消息id>`） |
 | `tg sf <会话> <文件...> [-c 说明]` | 发文件；2–10 个自动合并为相册 |
 | `tg voice <会话> <文件>` | 发语音条 |
-| `tg search <会话> <关键词>` | 会话内搜索 |
+| `tg search <会话> <关键词> [--sender 用户]` | 按发件人 ID 或用户名限定会话内搜索 |
+| `tg mentions [--unread] [--groups]` | 查询提及，可限定未读和群组 |
+| `tg replies [--groups]` | 核对被回复消息的作者，找出对当前账号的回复 |
+| `tg context <会话> <消息ID> [--before 5] [--after 5]` | 按时间正序查看消息及前后文 |
 | `tg gsearch <关键词> [-p 页]` | 全局搜索公开频道 |
 | `tg contacts` | 联系人列表 |
 | `tg pinned <会话>` | 查看置顶消息 |
 | `tg poll <会话> "<问题>" <选项...>` | 创建投票；`--multiple/--quiz/--public` |
 | `tg profile --name/--bio/--photo` | 修改个人资料 |
 | `tg alias set/list/rm` | 当前账号的会话别名（`aliases/account-<标签>.json`） |
+
+## 提及、回复和上下文
+
+例如查找新加坡时间 12 月 29 日的未读提及，再按返回的会话和消息 ID 读取前后文。
+
+```sh
+tg --account 工作号 mentions --unread --groups --since 2026-12-29T00:00+08:00 --until 2026-12-30T00:00+08:00 --json-v1
+tg --account 工作号 context -1001234567890 422 --before 3 --after 2 --json-v1
+tg --account 工作号 replies --groups --limit 10 --json-v1
+tg --account 工作号 search -1001234567890 上线 --sender @alice --json-v1
+```
+
+时间使用带时区的 ISO 8601 格式，含 `--since`、不含 `--until`，结果时间为 UTC。读取不会主动清除未读或提及。普通查询每页 1–100 条。跨会话按批扫描，页内按时间倒序。消息含 `account`、`chat_id` 和 `message_id`。
+
+保留账号和筛选条件，将 `next_cursor` 传给 `--cursor`。空页仍有游标时继续翻页。`unverified_replies` 和 `unavailable_chat_ids` 分别表示无法核实的回复数量和无法访问的会话。每批最多 100 个会话，换批时核对首批和上一批的会话集合。检测到移位时请移除游标重新查询。第四批起 `boundary_warning` 提示中间批次可能有会话移位，汇总时请标出这个限制。
+
+上下文前后各可取 0–100 条，分别传回 `before_cursor`、`after_cursor` 往更早或更新翻页。锚点只出现在首页，锚点缺失返回空结果。旧版 `search --json` 沿用原有的消息数组和 `(no matches)` 空结果标志。新筛选条件和 `--json-v1` 返回带分页信息的结果。
+
+Skill 脚本使用相同参数。MCP 在 `read` 权限下调用 `telegram_mentions`、`telegram_replies`、`telegram_search` 和 `telegram_message_context`，参数用 `account`、`chat`、`message_id`、`sender`、`since`、`until`、`limit` 和 `cursor` 等对应名称。
 
 ## 消息增强与聊天管理
 
@@ -133,13 +183,46 @@
 | `tg bot-info <bot>` | 查看 bot 的简介与命令 |
 | `tg bot-commands <命令> <描述>...` | 设置自己 bot 的命令（仅 bot 账号；`--clear`） |
 
+## 自主回复与人工接管
+
+默认关闭。管理员用普通 CLI 为一个实际账号和会话开启规则。Agent 负责生成回复文本，工具每次只处理一条指定的原消息。
+
+```sh
+tg --account 工作号 auto-reply-config enable -1001234567890 --min-interval 30 --max-per-hour 20 --max-length 1000
+tg --account 工作号 auto-reply-config status -1001234567890
+tg --agent --account 工作号 auto-reply -1001234567890 422 "收到，正在处理" --request-id help-422 --dry-run --json-v1
+```
+
+核对后去掉 `--dry-run` 提交。MCP 使用 `telegram_auto_reply`，传 `account`、`chat`、`message_id`、`text`、`request_id` 和可选 `dry_run`。Skill 使用同名 CLI 命令。群组里只处理提及当前账号或对它的回复。原消息后本人已有发言时停止自动答复。间隔按秒、次数按最近一小时、长度按 UTF-16 单元计算。
+
+```sh
+tg --account 工作号 auto-reply-config takeover -1001234567890
+tg --account 工作号 auto-reply-config pause -1001234567890
+tg --account 工作号 auto-reply-config resume -1001234567890
+tg --account 工作号 auto-reply-config disable -1001234567890
+tg auto-reply-config pause-all
+tg auto-reply-config resume-all
+```
+
+解除总暂停后，各会话仍遵守自己的开关和接管状态。恢复时重新核对最新消息。Telegram 的普通限流按账号冷却，群慢速模式按会话冷却。已处理的原消息按实际账号、会话和原消息 ID 去重。结果未知时先人工核对，使用相同请求编号可复查已保存的发送结果。
+
 ## 实时监听
 
 | 命令 | 说明 |
 |---|---|
 | `tg listen [会话] [--media] [--once] [--timeout N]` | 实时流式输出新消息（默认全部会话）。`--media` 只看媒体，`--once` 收到第一条即退出，`--timeout` N 秒后放弃（退出码 3） |
 
-等 bot 回复/音频的正确姿势：**先发完命令，最后启动** `tg listen <bot> --media --once --timeout 600`。Telegram 只把更新推给同一 session 的**最新连接**，listen 运行期间不要并发跑其他 `tg` 命令（它们会暂时抢走更新推送；单次 `tg` 调用本就=一条短生命周期连接）。
+同一账号建立其他连接可能影响实时推送。持续监听使用 `--resume`，也可以用 `--subscription` 命名并保存独立进度。以下示例监听两个账号的群组提及。
+
+```sh
+tg --account 工作号,个人号 listen --groups --mentions --subscription 值班 --timeout 300 --json-v1
+```
+
+可指定会话或选择 `--private`、`--groups`，并叠加 `--mentions`、`--media`。`--resume` 首次从启动所在秒（含）开始，重启时按实际账号身份、订阅名、会话和过滤条件恢复。改变过滤条件会使用独立进度。被过滤的记录也会推进进度。先输出再保存，异常退出后可按账号、会话 ID 和消息 ID 消除重复。
+
+保存进度时，连接初始化每次最多等待 40 秒。断线后间隔 5 秒重连，Telegram 给出 `retry_after` 时按指定秒数等待。每次重连和定时扫描都会补读可见历史。`backlog` 表示继续分页，`history_gap` 表示只确认到 `after_id`，下次扫描重试。已撤回且历史中不可见的消息可能无法恢复。
+
+多账号 `--resume --once` 会等各账号保存起点或明确失败，再交付首条匹配消息。`--timeout` 是整条命令的总时限。未设总时限时，多账号单次监听最多等 60 秒初始化，超限账号停止，其他账号继续等待消息，最终退出码为 `3`。`start_gap=true` 表示该账号起点未确认，请从 `since` 起核对历史。按 `Ctrl+C` 可取消监听。
 
 全局选项：`--account <标签>`（当前命令）、`--json`（原始 JSON 输出）。
 退出码：`0` 成功、`1` 命令错误、`2` 配置/连接/会话错误、`3` listen 超时、`130` 中断。

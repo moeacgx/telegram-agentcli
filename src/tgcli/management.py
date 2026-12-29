@@ -8,10 +8,13 @@ from contextlib import suppress
 from telethon import errors, functions, types, utils
 from telethon import password as pwd_mod
 
+from . import policy
 from .client import run_with_client
-from .output import RetryableInputError, TgError, json_pp
+from .output import RetryableInputError, TgError, json_pp, mark_write
+from .preview import chat_info, format_user, preview_info, print_preview, user_info
 
 _USERNAME_RE = re.compile(r"[A-Za-z][A-Za-z0-9_]{3,30}[A-Za-z0-9]")
+_ADMIN_ERRORS = (errors.ChatAdminRequiredError, errors.ForbiddenError)
 
 
 async def _resolve_chat(client, chat: str):
@@ -28,26 +31,25 @@ async def _resolve_chat(client, chat: str):
         entity = await client.get_entity(spec)
     else:
         raise TgError("请使用准确的会话 ID 或 @用户名。")
+    if isinstance(entity, (types.ChatForbidden, types.ChannelForbidden)):
+        raise TgError("当前账号无权访问该群组或频道。", kind="permission_denied")
     if not isinstance(entity, (types.Chat, types.Channel)):
         raise TgError("请选择群组或频道。")
+    await policy.check_chat(client, entity)
     return entity
-
-
-def _chat_info(entity) -> dict:
-    kind = "group"
-    if isinstance(entity, types.Channel):
-        kind = "channel" if entity.broadcast else "supergroup"
-    return {"chat_id": utils.get_peer_id(entity), "title": entity.title, "chat_type": kind}
 
 
 def _require_change_info(entity):
     if entity.creator or (entity.admin_rights and entity.admin_rights.change_info):
         return
-    raise TgError("当前账号没有修改会话信息的权限。")
+    raise TgError("当前账号没有修改会话信息的权限。", kind="permission_denied")
 
 
 async def _upgrade_basic_chat(client, entity):
-    result = await client(functions.messages.MigrateChatRequest(chat_id=entity.id))
+    try:
+        result = await client(functions.messages.MigrateChatRequest(chat_id=entity.id))
+    except _ADMIN_ERRORS as exc:
+        raise TgError("当前账号无权将普通群升级为超级群。", kind="permission_denied") from exc
     for channel in result.chats:
         if isinstance(channel, types.Channel) and channel.megagroup:
             return channel
@@ -61,21 +63,26 @@ async def _upgrade_basic_chat(client, entity):
 
 
 def _editable_username(channel):
+    main = channel.username
     for item in channel.usernames or []:
         if item.editable:
             return item.username
-    return channel.username
+        # 展示名也可能是收藏用户名，只需停用，不能当成主名再次清空。
+        if item.username == main:
+            main = None
+    return main
 
 
-async def set_username(client, chat: str, username: str) -> dict:
+async def set_username(client, chat: str, username: str, *, dry_run: bool = False) -> dict:
     name = username.strip().removeprefix("@")
     if not _USERNAME_RE.fullmatch(name):
         raise TgError("用户名应为 5–32 位英文字母、数字或下划线，以字母开头且末尾不能是下划线。")
     entity = await _resolve_chat(client, chat)
     _require_change_info(entity)
     upgraded = isinstance(entity, types.Chat)
-    previous = utils.get_peer_id(entity) if upgraded else None
     if upgraded:
+        if policy.chat_limited():
+            policy.denied("普通群升级会改变会话 ID，请管理员先升级并授权新 ID。")
         # 普通群还没有 InputChannel，先解析已占用的用户名，避免白白升级。
         try:
             await client(functions.contacts.ResolveUsernameRequest(username=name))
@@ -83,6 +90,27 @@ async def set_username(client, chat: str, username: str) -> dict:
             pass
         else:
             raise TgError(f"公开用户名 @{name} 已被占用。")
+    if dry_run:
+        current = None if upgraded else _editable_username(entity)
+        if upgraded:
+            impact = f"普通群将升级为超级群并设置公开用户名 @{name}，群 ID 会改变。"
+        elif current == name:
+            impact = f"当前公开用户名已是 @{name}。"
+        elif current:
+            impact = f"将公开用户名从 @{current} 改为 @{name}。"
+        else:
+            impact = f"将设置公开用户名 @{name}。"
+        return {
+            **(await preview_info(client, entity, "set-username")),
+            "username": name,
+            "current_username": current,
+            "link": f"https://t.me/{name}",
+            "will_upgrade": upgraded,
+            "impact": impact,
+        }
+    previous = utils.get_peer_id(entity) if upgraded else None
+    mark_write()
+    if upgraded:
         entity = await _upgrade_basic_chat(client, entity)
     chat_id = utils.get_peer_id(entity)
     try:
@@ -91,16 +119,23 @@ async def set_username(client, chat: str, username: str) -> dict:
         fresh = await client.get_entity(entity)
         actual = _editable_username(fresh)
         if not actual or actual.lower() != name.lower():
-            raise TgError("Telegram 尚未确认新的用户名。")
+            raise TgError("Telegram 尚未确认新的用户名。", kind="write_unknown")
+    except _ADMIN_ERRORS as exc:
+        target = f"群组已升级，新 ID 为 {chat_id}。" if upgraded else f"会话 {chat_id}："
+        raise TgError(
+            f"{target}当前账号权限不足，无法完成公开用户名设置或核对。",
+            kind="permission_denied",
+        ) from exc
     except Exception as exc:
         if not upgraded:
             raise
         raise TgError(
             f"群组已升级，新 ID 为 {chat_id}。公开用户名设置结果待核实（{type(exc).__name__}）。",
             f"核对后用 tg --account {client.tg_account} set-username {chat_id} {name} 重试。",
+            kind="write_unknown",
         ) from exc
     return {
-        **_chat_info(fresh),
+        **chat_info(fresh),
         "action": "set-username",
         "ok": True,
         "username": actual,
@@ -111,18 +146,49 @@ async def set_username(client, chat: str, username: str) -> dict:
     }
 
 
-async def set_private(client, chat: str) -> dict:
+def _private_error(error: Exception, message: str, hint: str) -> TgError:
+    # 保留部分成功的回读信息，同时让调用方能识别 Telegram 拒绝管理操作的情形。
+    if isinstance(error, _ADMIN_ERRORS):
+        return TgError(message, hint, kind="permission_denied")
+    if isinstance(error, errors.FloodError):
+        seconds = getattr(error, "seconds", None)
+        return TgError(message, hint, kind="rate_limited", retry_after=seconds)
+    return TgError(message, hint, kind="write_unknown")
+
+
+async def set_private(client, chat: str, *, dry_run: bool = False) -> dict:
     entity = await _resolve_chat(client, chat)
-    result = {**_chat_info(entity), "action": "set-private", "ok": True, "changed": False}
-    if isinstance(entity, types.Chat):
+    main = _editable_username(entity) if isinstance(entity, types.Channel) else None
+    others = [
+        item.username
+        for item in getattr(entity, "usernames", None) or []
+        if item.active and not item.editable
+    ]
+    will_change = bool(main or others)
+    if will_change:
+        _require_change_info(entity)
+    if dry_run:
+        changes = []
+        if main:
+            changes.append(f"清空主用户名 @{main}")
+        if others:
+            changes.append("停用收藏用户名 " + "、".join(f"@{name}" for name in others))
+        impact = "已是私密会话，无需修改。"
+        if changes:
+            impact = "将" + "，".join(changes) + "，设为私密。邀请链接单独管理。"
+        return {
+            **(await preview_info(client, entity, "set-private")),
+            "will_change": will_change,
+            "clear_username": main,
+            "deactivate_usernames": others,
+            "impact": impact,
+        }
+    result = {**chat_info(entity), "action": "set-private", "ok": True, "changed": False}
+    if not will_change:
         return result
     chat_id = result["chat_id"]
-    main = _editable_username(entity)
-    others = any(item.active and not item.editable for item in entity.usernames or [])
-    if not main and not others:
-        return result
-    _require_change_info(entity)
     error = None
+    mark_write()
     try:
         if main:
             await client(functions.channels.UpdateUsernameRequest(entity, ""))
@@ -135,7 +201,8 @@ async def set_private(client, chat: str) -> dict:
         try:
             fresh = await client.get_entity(entity)
         except Exception as read_exc:
-            raise TgError(
+            raise _private_error(
+                exc,
                 f"会话 {chat_id} 设为私密时失败（{type(exc).__name__}），"
                 f"回读状态也失败（{type(read_exc).__name__}），当前状态未知。",
                 f"请用 tg --account {client.tg_account} chats 核对状态，"
@@ -147,7 +214,8 @@ async def set_private(client, chat: str) -> dict:
         return {**result, "changed": True}
     names = "、".join(f"@{name}" for name in remaining)
     if error is not None:
-        raise TgError(
+        raise _private_error(
+            error,
             f"会话 {chat_id} 设为私密时部分失败（{type(error).__name__}）："
             f"剩余公开名 {names}，当前仍未完全私密。",
             f"请用 tg --account {client.tg_account} set-private {chat_id} 按数字 ID 重试。",
@@ -188,6 +256,7 @@ async def _recipient(client, entity, spec):
         raise TgError("请使用接收人的数字 ID 或准确的 @用户名。")
     if not isinstance(user, types.User) or user.bot or user.deleted or user.is_self:
         raise TgError("请选择另一位有效的个人账号。")
+    policy.pin_target("recipient", user.id)
     try:
         permissions = await client.get_permissions(entity, user)
     except errors.UserNotParticipantError:
@@ -200,35 +269,42 @@ async def _recipient(client, entity, spec):
 async def prepare_transfer(client, chat: str, user: str) -> tuple[dict, object, object]:
     entity = await _resolve_chat(client, chat)
     if not entity.creator:
-        raise TgError("只有当前所有者可以转让群组或频道。")
-    recipient, permissions = await _recipient(client, entity, user.strip())
+        raise TgError("只有当前所有者可以转让群组或频道。", kind="permission_denied")
+    try:
+        recipient, permissions = await _recipient(client, entity, user.strip())
+    except _ADMIN_ERRORS as exc:
+        raise TgError("当前账号无权核对接收人的成员资格。", kind="permission_denied") from exc
     info = {
-        **_chat_info(entity),
-        "action": "transfer-owner",
-        "dry_run": True,
-        "user_id": recipient.id,
-        "name": utils.get_display_name(recipient) or str(recipient.id),
-        "username": recipient.username,
+        **(await preview_info(client, entity, "transfer-owner")),
+        **user_info(recipient),
         "target_role": "admin" if permissions.is_admin else "member",
+        "impact": "转让成功后，接收人将成为新所有者，当前账号将失去所有者权限。",
     }
     return info, entity, recipient
 
 
 async def transfer(client, chat_entity, user_entity, secret: str) -> dict:
     if not secret:
-        raise TgError("请提供 Telegram 两步验证密码。")
+        raise TgError("请提供 Telegram 两步验证密码。", kind="auth_required")
     pwd_info = await client(functions.account.GetPasswordRequest())
     if not pwd_info.has_password:
         raise TgError("请先在 Telegram 设置中启用两步验证。")
     check = pwd_mod.compute_check(pwd_info, secret)
+    mark_write()
     try:
         await client(functions.messages.EditChatCreatorRequest(chat_entity, user_entity, check))
     except errors.PasswordHashInvalidError:
-        raise RetryableInputError("两步验证密码错误，请重新输入。") from None
+        raise RetryableInputError("两步验证密码错误，请重新输入。", kind="auth_required") from None
     except (errors.PasswordTooFreshError, errors.SessionTooFreshError) as exc:
-        raise TgError(f"Telegram 要求等待 {exc.seconds} 秒后再转让。") from None
+        raise TgError(
+            f"Telegram 要求等待 {exc.seconds} 秒后再转让。",
+            kind="rate_limited",
+            retry_after=exc.seconds,
+        ) from None
+    except _ADMIN_ERRORS as exc:
+        raise TgError("当前账号无权转让该群组或频道。", kind="permission_denied") from exc
     return {
-        **_chat_info(chat_entity),
+        **chat_info(chat_entity),
         "action": "transfer-owner",
         "ok": True,
         "transferred": True,
@@ -239,9 +315,13 @@ async def transfer(client, chat_entity, user_entity, secret: str) -> dict:
 
 async def cmd_set_username(args) -> None:
     async with run_with_client(args) as client:
-        res = await set_username(client, args.chat, args.username)
+        res = await set_username(client, args.chat, args.username, dry_run=args.dry_run)
     if args.json:
         print(json_pp(res))
+        return
+    if args.dry_run:
+        print_preview(res)
+        print(f"公开链接　{res['link']}")
         return
     if res.get("upgraded"):
         print(f"Basic group upgraded to supergroup: {res['title']}")
@@ -255,9 +335,12 @@ async def cmd_set_username(args) -> None:
 
 async def cmd_set_private(args) -> None:
     async with run_with_client(args) as client:
-        res = await set_private(client, args.chat)
+        res = await set_private(client, args.chat, dry_run=args.dry_run)
     if args.json:
         print(json_pp(res))
+        return
+    if args.dry_run:
+        print_preview(res)
         return
     if res.get("changed"):
         print(f"Usernames cleared for {res['title']} ({res['chat_id']}); the chat is now private")
@@ -266,15 +349,10 @@ async def cmd_set_private(args) -> None:
 
 
 def _print_transfer_preview(preview: dict) -> None:
-    target = f"{preview['name']} (id {preview['user_id']}"
-    if preview.get("username"):
-        target += f", @{preview['username']}"
-    target += ")"
-    print("Ownership transfer preview (dry run; nothing was changed)")
-    print(f"  Chat:   {preview['title']} ({preview['chat_id']}, {preview['chat_type']})")
-    print(f"  Target: {target}")
-    print(f"  Role:   {preview['target_role']}")
-    print("Re-run with --confirm to transfer ownership (Telegram 2FA password required).")
+    print_preview(preview)
+    print(f"接收人　{format_user(preview)}")
+    print(f"当前角色　{preview['target_role']}")
+    print("执行转让需使用 --confirm 并提供 Telegram 两步验证密码。")
 
 
 async def cmd_transfer_owner(args) -> None:
@@ -295,8 +373,9 @@ async def cmd_transfer_owner(args) -> None:
             return
         if not args.json:
             print(
-                f"将 {preview['title']}（{preview['chat_id']}）转交给 "
-                f"{preview['name']}（{preview['user_id']}）",
+                f"账号 {preview['account']} · {format_user(preview['actor'])} "
+                f"将 {preview['title']!r}（{preview['chat_id']}）转交给 "
+                f"{format_user(preview)}。{preview['impact']}",
                 file=sys.stderr,
             )
         if args.twofa_stdin:
@@ -323,6 +402,7 @@ def setup(subparsers, common=None) -> None:
     )
     sp.add_argument("chat")
     sp.add_argument("username")
+    sp.add_argument("--dry-run", action="store_true", help="仅预览公开用户名和升级影响")
     sp.set_defaults(func=cmd_set_username)
 
     sp = subparsers.add_parser(
@@ -331,6 +411,7 @@ def setup(subparsers, common=None) -> None:
         help="Clear the main username and deactivate collectible usernames",
     )
     sp.add_argument("chat")
+    sp.add_argument("--dry-run", action="store_true", help="仅预览将清空或停用的公开用户名")
     sp.set_defaults(func=cmd_set_private)
 
     sp = subparsers.add_parser(

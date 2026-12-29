@@ -7,7 +7,7 @@ from pathlib import Path
 from telethon import functions, types
 
 from .client import run_with_client
-from .output import TgError, json_pp
+from .output import TgError, json_pp, mark_write
 from .resolve import resolve_chat
 
 _FIELDS = ("phone", "first_name", "last_name")
@@ -59,9 +59,17 @@ def _load_contacts_file(path: str) -> list[dict]:
 
 
 async def cmd_contact_add(args) -> None:
-    first, _, last = args.name.partition(" ")
     async with run_with_client(args) as client:
         entity = await resolve_chat(client, args.user, exact=True)
+        if args.name:
+            first, _, last = args.name.partition(" ")
+        else:
+            user = await client.get_entity(entity)
+            first = getattr(user, "first_name", None)
+            if not first:
+                raise TgError("请提供联系人姓名。")
+            last = user.last_name or ""
+        mark_write()
         res = await client(
             functions.contacts.AddContactRequest(
                 id=entity,
@@ -70,8 +78,12 @@ async def cmd_contact_add(args) -> None:
                 phone=args.phone or "",
             )
         )
+        if args.json_v1:
+            print(json_pp({"ok": True, "action": "contact-add"}))
+            return
         status = getattr(res, "status", None)
-        print(f"Contact added: {args.name!r} ({args.user})" + (f" [{status}]" if status else ""))
+        name = args.name or f"{first} {last}".strip()
+        print(f"Contact added: {name!r} ({args.user})" + (f" [{status}]" if status else ""))
 
 
 async def _resolve_contact_refs(client, users: list[str]) -> list:
@@ -97,6 +109,7 @@ async def _resolve_contact_refs(client, users: list[str]) -> list:
 async def cmd_contact_del(args) -> None:
     async with run_with_client(args) as client:
         refs = await _resolve_contact_refs(client, args.users)
+        mark_write()
         await client(functions.contacts.DeleteContactsRequest(id=refs))
         print(f"Deleted {len(refs)} contact(s)")
 
@@ -113,9 +126,33 @@ async def cmd_contact_import(args) -> None:
         for i, r in enumerate(rows)
     ]
     async with run_with_client(args) as client:
+        mark_write()
         res = await client(functions.contacts.ImportContactsRequest(contacts=contacts))
         imported = len(getattr(res, "imported", []) or [])
         retry = len(getattr(res, "retry_contacts", []) or [])
+        if args.json_v1:
+            # 只返回导入行号和用户 ID，原始用户对象包含手机号与访问凭据。
+            matched = {item.client_id: item.user_id for item in res.imported}
+            retry_ids = set(res.retry_contacts)
+            results = []
+            for row_id in range(len(rows)):
+                if row_id in matched:
+                    results.append({"client_id": row_id, "user_id": matched[row_id], "ok": True})
+                    continue
+                retryable = row_id in retry_ids
+                error = {
+                    "code": "contact_retry" if retryable else "contact_unmatched",
+                    "message": "请稍后重新导入该行。" if retryable else "未匹配到用户。",
+                    "retryable": retryable,
+                }
+                results.append({"client_id": row_id, "ok": False, "error": error})
+            result = {
+                "imported": imported,
+                "retry_contacts": res.retry_contacts,
+                "results": results,
+            }
+            print(json_pp(result))
+            return
         print(
             f"Imported {imported} new contact(s) from {args.file}"
             + (f"; {retry} could not be matched" if retry else "")

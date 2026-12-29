@@ -5,9 +5,9 @@ from datetime import datetime
 
 from telethon import functions, types
 
-from . import config
+from . import agent_output, config, policy, queries
 from .client import run_with_client
-from .output import TgError, fmt_message_row, json_pp
+from .output import TgError, fmt_message_row, json_pp, mark_write
 from .resolve import resolve_chat
 
 # friendly names for the privacy keys (value -> InputPrivacyKey class name)
@@ -29,6 +29,8 @@ _PRIVACY_KEYS = {
 async def cmd_me(args) -> None:
     async with run_with_client(args) as client:
         me = await client.get_me()
+        if not me and args.json_v1:
+            raise TgError("账号授权已失效，请重新登录。", kind="session_expired")
         print(json_pp(me.to_dict() if me else {}))
 
 
@@ -37,6 +39,8 @@ async def chat_rows(client, *, limit, query=None, unread_only=False, kind=None, 
     needle = query.lower() if query else ""
     rows = []
     for dialog in dialogs:
+        if not policy.chat_allowed(dialog.id):
+            continue
         category = kind_of(dialog)
         if kind and category != kind:
             continue
@@ -85,8 +89,8 @@ async def query_accounts(account, **options):
         try:
             return await account_chats(label, **options)
         except Exception as exc:
-            message = str(exc) if isinstance(exc, TgError) else type(exc).__name__
-            return {"ok": False, "account": label, "error": message}
+            detail = agent_output.classify(exc)
+            return {"ok": False, "account": label, "error": detail["message"], **detail}
 
     results = await asyncio.gather(*(fetch(label) for label in labels))
     return {"ok": all(row["ok"] for row in results), "results": results}
@@ -161,7 +165,7 @@ async def cmd_hist(args) -> None:
                 if len(collected) >= args.n:
                     break
         if not collected:
-            print("(no messages)")
+            print("[]" if args.json_v1 else "(no messages)")
             return
         if args.json:
             print(json_pp([m.to_dict() for m in collected]))
@@ -191,12 +195,20 @@ async def cmd_pinned(args) -> None:
         )
         msgs = getattr(res, "messages", [])
         if not msgs:
-            print("No pinned messages found in this chat.")
+            print("[]" if args.json_v1 else "No pinned messages found in this chat.")
             return
         print(json_pp([m.to_dict() for m in msgs]))
 
 
 async def cmd_search(args) -> None:
+    # 旧版 --json 的消费者直接遍历 Telethon 原始消息数组。
+    filters = ("sender", "since", "until", "cursor")
+    legacy_json = args.json and not getattr(args, "json_v1", False)
+    if not legacy_json or any(getattr(args, name, None) is not None for name in filters):
+        await queries.cmd_query(args)
+        return
+    if args.n < 1:
+        raise TgError("limit 必须是正整数。")
     async with run_with_client(args) as client:
         entity = await resolve_chat(client, args.chat)
         msgs = await client.get_messages(entity, search=args.query, limit=args.n)
@@ -234,7 +246,7 @@ async def cmd_gsearch(args) -> None:
             )
             page -= 1
         if not results:
-            print("(no results)")
+            print("[]" if args.json_v1 else "(no results)")
             return
         print(json_pp([m.to_dict() for m in results]))
 
@@ -249,6 +261,7 @@ async def cmd_profile(args) -> None:
     if not (args.name or args.bio or args.photo):
         raise TgError("nothing to update; pass at least one of --name / --bio / --photo")
     async with run_with_client(args) as client:
+        mark_write()
         if args.name:
             first, _, last = args.name.partition(" ")
             await client(
@@ -267,10 +280,11 @@ async def cmd_photo_del(args) -> None:
     async with run_with_client(args) as client:
         photos = await client.get_profile_photos("me")
         if not photos:
-            print("(no profile photos)")
+            print("[]" if args.json_v1 else "(no profile photos)")
             return
         if not args.all:
             photos = photos[:1]  # just the most recent one
+        mark_write()
         await client(
             functions.photos.DeletePhotosRequest(
                 id=[
@@ -388,6 +402,7 @@ async def cmd_privacy_set(args) -> None:
             rules.append(types.InputPrivacyValueAllowUsers(users=resolved_allow))
         if resolved_deny:
             rules.append(types.InputPrivacyValueDisallowUsers(users=resolved_deny))
+        mark_write()
         await client(functions.account.SetPrivacyRequest(key=_privacy_key(args.key), rules=rules))
         desc = base_map[base]
         if resolved_allow:
@@ -400,6 +415,7 @@ async def cmd_privacy_set(args) -> None:
 async def cmd_block(args) -> None:
     async with run_with_client(args) as client:
         entity = await resolve_chat(client, args.user, exact=True)
+        mark_write()
         await client(functions.contacts.BlockRequest(id=entity))
         print(f"Blocked {args.user}")
 
@@ -407,6 +423,7 @@ async def cmd_block(args) -> None:
 async def cmd_unblock(args) -> None:
     async with run_with_client(args) as client:
         entity = await resolve_chat(client, args.user, exact=True)
+        mark_write()
         await client(functions.contacts.UnblockRequest(id=entity))
         print(f"Unblocked {args.user}")
 
@@ -464,10 +481,11 @@ def setup(subparsers, common=None) -> None:
     sp.add_argument("chat")
     sp.set_defaults(func=cmd_pinned)
 
-    sp = subparsers.add_parser("search", parents=parents, help="Search messages inside a chat")
+    sp = subparsers.add_parser("search", parents=parents, help="按关键词、发件人和时间搜索消息")
     sp.add_argument("chat")
     sp.add_argument("query")
-    sp.add_argument("-n", "--limit", type=int, default=20, dest="n")
+    sp.add_argument("--sender", help="发件人 ID 或用户名（可带 @）")
+    queries.add_page_args(sp)
     sp.set_defaults(func=cmd_search)
 
     sp = subparsers.add_parser("gsearch", parents=parents, help="Global search across public chats")

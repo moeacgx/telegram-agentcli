@@ -1,5 +1,5 @@
 const get = id => document.getElementById(id);
-const form = document.querySelector('form');
+const form = get('login-form');
 const input = get('value');
 const back = document.querySelector('[data-action="back"]');
 const cancel = document.querySelector('[data-action="cancel"]');
@@ -24,6 +24,7 @@ const steps = {
   skipped: ['本批次全部跳过'],
   saving: ['正在保存账号', '已收到扫码确认，正在核对 Telegram 身份。'],
   choose: ['登录 Telegram', '选择一种方式，在这台设备上登录账号。'],
+  configure: ['配置 API 和代理', '保存后，使用同一配置文件的所有账号都会采用新设置。'],
   qr: ['扫码登录', '在手机 Telegram 的「设置 → 设备」中选择连接桌面设备。二维码过期后会自动刷新。'],
   phone: ['手机号登录', '请输入带国际区号的手机号，例如 +65 12345678。', '手机号码', 'tel', '获取验证码'],
   code: ['输入登录验证码', '请按 Telegram 提示查收验证码。', '验证码', 'text', '验证并登录'],
@@ -79,6 +80,7 @@ function render(data) {
   revision = data.revision;
 
   batchPage.render(data);
+  connectionPage.render(data, changed, activeAction);
   if (data.batch) {
     get('account').textContent = data.account ? '批量登录 · ' + data.account : '批量登录';
     cancel.textContent = '取消批次';
@@ -87,6 +89,9 @@ function render(data) {
   }
   get('title').textContent = data.batch && step === 'completed' ? '批次已结束' : title;
   get('hint').textContent = data.message === title + '。' ? '' : data.message || hint || '';
+  if (step === 'choose' && data.connection.issues.length) {
+    get('hint').textContent = '请先修复以下设置，再选择扫码或手机号登录。';
+  }
   if (step === 'transfer') {
     const handle = target.username ? ' @' + target.username : '';
     get('hint').textContent = '会话　' + target.title + '（' + target.chat_id + '）\n接收人　' +
@@ -95,7 +100,7 @@ function render(data) {
   }
   if (data.error) get('error').textContent = data.error;
   else if (changed || TERMINAL.includes(step)) get('error').textContent = '';
-  get('choices').hidden = step !== 'choose';
+  get('choices').hidden = step !== 'choose' || data.connection.issues.length > 0;
   get('qr').hidden = step !== 'qr';
   if (data.image) {
     if (get('qr').getAttribute('src') !== data.image) get('qr').src = data.image;
@@ -112,7 +117,8 @@ function render(data) {
     get('submit').textContent = submit;
     if (changed || data.error) input.focus();
   }
-  back.hidden = !['phone', 'code', 'qr'].includes(step);
+  back.hidden = !['phone', 'code', 'qr', 'configure'].includes(step);
+  back.textContent = step === 'configure' ? '放弃修改，返回登录' : '更换登录方式';
   cancel.hidden = TERMINAL.includes(step) || step === 'saving';
   if (TERMINAL.includes(step)) {
     clearTimeout(poll);
@@ -156,6 +162,10 @@ async function send(action, payload = '') {
     get('error').textContent = '';
     document.querySelectorAll('button').forEach(button => { button.disabled = true; });
   }
+  if (action === 'config_check' || action === 'config_save') {
+    get('connection-form').inert = true;
+    if (action === 'config_check') get('config-result').textContent = '正在检查连接…';
+  }
   try {
     const token = action === 'open' ? ticket : session;
     if (!token) {
@@ -172,6 +182,7 @@ async function send(action, payload = '') {
       body: JSON.stringify({action, value, step: currentStep, revision})
     });
     if (response.status === 409) {
+      get('config-result').textContent = '';
       get('error').textContent = '操作进行中或页面状态已更新，请稍候并核对当前账号。';
       return;
     }
@@ -203,6 +214,7 @@ async function send(action, payload = '') {
   } finally {
     busy = false;
     activeAction = '';
+    get('connection-form').inert = false;
     document.querySelectorAll('button').forEach(button => { button.disabled = false; });
     const stillCurrent = queued && queued.step === currentStep && queued.revision === revision;
     if (stillCurrent && !TERMINAL.includes(currentStep)) {

@@ -7,8 +7,9 @@ from datetime import datetime, timedelta, timezone
 
 from telethon import functions, types
 
+from . import agent_output
 from .client import run_with_client
-from .output import TgError, json_pp
+from .output import TgError, json_pp, mark_write
 from .resolve import resolve_chat
 
 # rights granted by `promote`: full admin minus the dangerous ones
@@ -79,6 +80,7 @@ async def cmd_new_group(args) -> None:
     if not args.users:
         raise TgError("a group needs at least one member", "e.g. tg new-group Friends @alice")
     async with run_with_client(args) as client:
+        mark_write()
         res = await client(functions.messages.CreateChatRequest(users=args.users, title=args.title))
         upd = getattr(res, "updates", res)
         chat = next(iter(getattr(upd, "chats", []) or []), None)
@@ -87,6 +89,7 @@ async def cmd_new_group(args) -> None:
 
 async def cmd_new_channel(args) -> None:
     async with run_with_client(args) as client:
+        mark_write()
         res = await client(
             functions.channels.CreateChannelRequest(
                 title=args.title,
@@ -107,28 +110,65 @@ async def cmd_invite(args) -> None:
     async with run_with_client(args) as client:
         peer = await _peer(client, args.chat)
         kind = _require_group(peer)
-        n = 0
+        # 先解析为实际用户，再按 Telegram 返回的缺席用户 ID 对照结果。
+        members = {}
+        for user in args.users:
+            member = await client.get_input_entity(user)
+            user_id = await client.get_peer_id(member)
+            if user_id <= 0:
+                raise TgError("请选择要邀请的用户。")
+            members[user_id] = member
+
+        results = []
+        mark_write()
         if kind == "channel":
-            res = await client(functions.channels.InviteToChannelRequest(peer, args.users))
-            missing = getattr(res, "missing_invitees", []) or []
-            n = len(args.users) - len(missing)
-            if missing:
-                print(f"warning: {len(missing)} user(s) could not be invited (privacy settings)")
+            response = await client(
+                functions.channels.InviteToChannelRequest(peer, list(members.values()))
+            )
+            missing = {entry.user_id for entry in response.missing_invitees}
+            results = [_invite_result(uid, uid not in missing) for uid in members]
         else:
-            for u in args.users:
-                await client(
-                    functions.messages.AddChatUserRequest(
-                        chat_id=peer.chat_id, user_id=u, fwd_limit=0
+            for uid, member in members.items():
+                try:
+                    response = await client(
+                        functions.messages.AddChatUserRequest(
+                            chat_id=peer.chat_id, user_id=member, fwd_limit=0
+                        )
                     )
-                )
-                n += 1
+                except Exception as exc:
+                    if not args.json_v1:
+                        raise
+                    error = agent_output.classify(exc, write=True)
+                    results.append({"user_id": uid, "ok": False, "error": error})
+                    # 批量操作遇到异常时停止，保留已成功项，后续用户留给调用方决定。
+                    break
+                results.append(_invite_result(uid, not response.missing_invitees))
+        n = sum(row["ok"] for row in results)
+        if args.json_v1:
+            pending = list(members)[len(results) :]
+            print(json_pp({"invited": n, "results": results, "not_attempted": pending}))
+            return
+        if n < len(results):
+            print(f"有 {len(results) - n} 位用户因限制未能加入。")
         print(f"Invited {n} user(s)")
+
+
+def _invite_result(user_id, invited):
+    result = {"user_id": user_id, "ok": invited}
+    if not invited:
+        result["error"] = {
+            "code": "permission_denied",
+            "message": "受邀请权限或用户隐私设置限制。",
+            "retryable": False,
+        }
+    return result
 
 
 async def cmd_kick(args) -> None:
     async with run_with_client(args) as client:
         peer = await _peer(client, args.chat)
         kind = _require_group(peer)
+        mark_write()
         for u in args.users:
             if kind == "channel":
                 # no dedicated kick call: "remove" == view-messages ban, as official clients do
@@ -150,6 +190,7 @@ async def cmd_leave(args) -> None:
     async with run_with_client(args) as client:
         peer = await _peer(client, args.chat)
         kind = _require_group(peer)
+        mark_write()
         if kind == "channel":
             await client(functions.channels.LeaveChannelRequest(peer))
         else:
@@ -176,6 +217,7 @@ async def cmd_ban(args) -> None:
         until = datetime.now(timezone.utc) + timedelta(days=args.days)
     async with run_with_client(args) as client:
         peer = await _require_channel(await _peer(client, args.chat))
+        mark_write()
         await client(
             functions.channels.EditBannedRequest(
                 peer,
@@ -189,6 +231,7 @@ async def cmd_ban(args) -> None:
 async def cmd_unban(args) -> None:
     async with run_with_client(args) as client:
         peer = await _require_channel(await _peer(client, args.chat))
+        mark_write()
         await client(
             functions.channels.EditBannedRequest(
                 peer, args.user, types.ChatBannedRights(until_date=None)
@@ -273,6 +316,7 @@ async def cmd_admins(args) -> None:
 async def cmd_promote(args) -> None:
     async with run_with_client(args) as client:
         peer = await _peer(client, args.chat)
+        mark_write()
         if _require_group(peer) == "channel":
             rank = args.title or "admin"
             await client(
@@ -298,6 +342,7 @@ async def cmd_promote(args) -> None:
 async def cmd_demote(args) -> None:
     async with run_with_client(args) as client:
         peer = await _peer(client, args.chat)
+        mark_write()
         if _require_group(peer) == "channel":
             await client(
                 functions.channels.EditAdminRequest(
@@ -323,6 +368,7 @@ async def cmd_admin_rights(args) -> None:
         )
     async with run_with_client(args) as client:
         peer = await _require_channel(await _peer(client, args.chat))
+        mark_write()
         await client(
             functions.channels.EditAdminRequest(
                 peer, args.user, types.ChatAdminRights(**granted), rank=args.rank or ""
@@ -338,6 +384,7 @@ async def cmd_slow_mode(args) -> None:
     seconds = args.seconds or 0
     async with run_with_client(args) as client:
         peer = await _require_channel(await _peer(client, args.chat))
+        mark_write()
         await client(functions.channels.ToggleSlowModeRequest(peer, seconds))
         print(f"Slow mode {'disabled' if seconds == 0 else f'set to {seconds}s'}")
 
@@ -380,6 +427,7 @@ async def cmd_topic_create(args) -> None:
         peer = await _peer(client, args.chat)
         await _require_channel(peer)
         await _forum_check(client, peer)
+        mark_write()
         res = await client(
             functions.messages.CreateForumTopicRequest(
                 peer=peer, title=args.title, random_id=random.randint(1, 2**31)
@@ -527,6 +575,7 @@ async def cmd_chat_permissions(args) -> None:
         banned_rights = types.ChatBannedRights(
             until_date=None, view_messages=False, **{r: not allowed[r] for r in _PERMISSION_RIGHTS}
         )
+        mark_write()
         await client(
             functions.messages.EditChatDefaultBannedRightsRequest(
                 peer=peer, banned_rights=banned_rights
@@ -547,6 +596,7 @@ async def cmd_forum(args) -> None:
         raise TgError('state must be "on" or "off"')
     async with run_with_client(args) as client:
         peer = await _require_channel(await _peer(client, args.chat))
+        mark_write()
         await client(functions.channels.ToggleForumRequest(peer, args.state == "on", args.tabs))
         print(f"Forum mode {'enabled' if args.state == 'on' else 'disabled'}")
 
@@ -554,6 +604,7 @@ async def cmd_forum(args) -> None:
 async def cmd_chat_photo_del(args) -> None:
     async with run_with_client(args) as client:
         peer = await _peer(client, args.chat)
+        mark_write()
         if _require_group(peer) == "channel":
             await client(functions.channels.EditPhotoRequest(peer, types.InputChatPhotoEmpty()))
         else:

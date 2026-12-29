@@ -5,7 +5,7 @@ import json
 import re
 from pathlib import Path
 
-from . import config
+from . import config, policy
 from .output import TgError
 
 
@@ -44,6 +44,21 @@ def _direct_reference(value: str) -> bool:
 
 
 async def resolve_chat(client, spec: str, *, exact: bool = False):
+    entity = await _resolve_chat(client, spec, exact=exact)
+    if isinstance(entity, int):
+        # Telethon 可能按去掉标记的数字查缓存。类型不同的群和用户不能相互替代。
+        expected = entity
+        entity = await client.get_input_entity(expected)
+        if await client.get_peer_id(entity) != expected:
+            raise TgError("解析出的会话与指定的会话 ID 不符，请核对完整 ID。")
+    elif exact or policy.needs_chat_id():
+        # 先固定别名或用户名指向的实体，再用同一个实体校验与执行。
+        entity = await client.get_input_entity(entity)
+    await policy.check_chat(client, entity)
+    return entity
+
+
+async def _resolve_chat(client, spec: str, *, exact: bool):
     """Resolve a chat reference to an entity accepted by telethon.
 
     Order: explicit @username (exact, before aliases) → alias file →
@@ -97,6 +112,8 @@ async def resolve_chat(client, spec: str, *, exact: bool = False):
         if len(matched) == 1:
             return next(iter(matched.values())).input_entity
         if len(matched) > 1:
+            if policy.chat_limited():
+                raise TgError("多个会话同名，请用已授权的 @用户名或数字 ID。")
             ids = ", ".join(str(i) for i in list(matched)[:5])
             raise TgError(f"'{spec}' 精确匹配到多个会话 [{ids}]；请用 @用户名 或数字 ID。")
         raise TgError(f"'{spec}' 没有精确匹配的会话；请用 @用户名 或数字 ID。")
@@ -117,6 +134,8 @@ async def resolve_chat(client, spec: str, *, exact: bool = False):
     if len(exact_hits) == 1:
         return exact_hits[0].input_entity
     if len(hits) > 1:
+        if policy.chat_limited():
+            raise TgError("匹配到多个会话，请用已授权的 @用户名或数字 ID。")
         ids = ", ".join(str(d.id) for d in hits[:5])
         raise TgError(
             f"'{spec}' matches multiple chats [{ids}]; use a more precise name or numeric id"
@@ -138,7 +157,7 @@ async def cmd_alias_set(args) -> None:
 async def cmd_alias_list(args) -> None:
     aliases = _load_aliases(args.account)
     if not aliases:
-        print("(no aliases)")
+        print("[]" if args.json_v1 else "(no aliases)")
         return
     for name, target in sorted(aliases.items()):
         print(f"{name}\t→ {target}")

@@ -7,11 +7,9 @@ import zlib
 from collections import Counter
 from pathlib import Path
 
-from telethon import errors
-
 from . import config
 from .output import RetryableInputError, TgError
-from .webflow import WebFlow
+from .webflow import WebFlow, fail_task
 
 MAX_LABELS = 50
 MAX_TEXT = 16 * 1024
@@ -94,6 +92,7 @@ class BatchFlow:
         self.login = None
         self.finished = asyncio.Event()
         self.result = None
+        self.failure = None
         self.revision = 0
         if labels:
             self.load(labels)
@@ -112,6 +111,8 @@ class BatchFlow:
                 row.update(status="conflict", message="标签已存在或重复，请改名或跳过。")
             elif row["status"] == "conflict":
                 row.update(status="pending", message="")
+            if row["status"] != "failed":
+                row.pop("error", None)
             reserved.add(label)
         self.revision += 1
 
@@ -133,17 +134,23 @@ class BatchFlow:
     def conclude(self):
         counts = self.progress()["summary"]
         failed = counts.get("failed", 0)
+        unknown = counts.get("unknown", 0)
         done = counts.get("completed", 0)
-        skipped = counts["total"] - done - failed
-        if failed and done:
+        skipped = counts["total"] - done - failed - unknown
+        if (failed or unknown) and done:
             status = "partial"
+        elif unknown:
+            status = "unknown"
         elif failed:
             status = "failed"
         elif done:
             status = "completed"
         else:
             status = "skipped"
-        self.finish(status, f"已登录 {done} 个，跳过 {skipped} 个，失败 {failed} 个。")
+        message = f"已登录 {done} 个，跳过 {skipped} 个，失败 {failed} 个。"
+        if unknown:
+            message += f"另有 {unknown} 个结果未知，请先核对实际登录状态。"
+        self.finish(status, message)
 
     async def close(self):
         if self.login:
@@ -151,6 +158,8 @@ class BatchFlow:
             result = self.login.view
             if self.login.finished.is_set():
                 self.active.update(status=result["step"], message=result["message"])
+                if self.login.failure is not None:
+                    self.active["error"] = self.login.failure
             else:
                 self.active.update(status="pending", message="")
             self.login = self.active = None
@@ -197,6 +206,7 @@ class BatchFlow:
         if action == "rename" and status in RETRYABLE:
             row.update(account=config.normalize_account(label), status="pending", message="")
         elif action == "skip" and status in RETRYABLE:
+            row.pop("error", None)
             row.update(status="skipped", message="已手动跳过。")
         elif action == "restore" and status == "skipped":
             row.update(status="pending", message="")
@@ -211,6 +221,7 @@ class BatchFlow:
             snapshot["batch"] = True
             self.login = WebFlow(name, None, None, snapshot=snapshot)
             self.active = row
+            row.pop("error", None)
             row.update(status="active", message="")
             await self.login.begin()
             return
@@ -223,12 +234,6 @@ class BatchFlow:
             await self.login.apply(action, value)
         except RetryableInputError:
             raise
-        except TgError as exc:
-            self.login.finish("failed", str(exc))
-        except errors.FloodWaitError as exc:
-            self.login.finish("failed", f"Telegram 要求等待 {exc.seconds} 秒。")
-        except errors.RPCError as exc:
-            self.login.finish("failed", f"Telegram 拒绝登录（{type(exc).__name__}）。")
-        except Exception:
-            self.login.finish("failed", "登录或保存失败，请核对账号状态。")
+        except Exception as exc:
+            fail_task(self.login, exc)
         await self.collect()

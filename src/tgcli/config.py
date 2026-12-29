@@ -6,6 +6,7 @@ import os
 import re
 import tempfile
 from contextlib import contextmanager, nullcontext
+from ipaddress import ip_address
 from pathlib import Path
 
 from dotenv import dotenv_values
@@ -20,6 +21,11 @@ STATE_DIR = ENV_FILE.with_name(ENV_FILE.name + ".tg") if _override else _BASE
 LEGACY_ALIAS_FILE = None if _override else Path.home() / ".config" / "tg" / "aliases.json"
 _DEFAULT = STATE_DIR / "current"
 _PREFIX = "TELEGRAM_SESSION_STRING"
+API_KEYS = ("TELEGRAM_API_ID", "TELEGRAM_API_HASH")
+PROXY_KEYS = tuple(
+    "TELEGRAM_PROXY_" + name for name in ("TYPE", "HOST", "PORT", "USERNAME", "PASSWORD")
+)
+_CONNECTION_KEYS = (*API_KEYS, *PROXY_KEYS, "TELEGRAM_PROXY_RDNS", "TELEGRAM_PROXY_TIMEOUT")
 _DEFAULT_API_ID = 6
 _DEFAULT_API_HASH = "eb06d4abfb49dc3eeb1aeb98ae0f581e"
 
@@ -28,65 +34,114 @@ def _settings():
     # 兼容旧源码安装的配置。禁止自动加载调用方项目的 .env。
     values = {}
     if not _override and Path(__file__).resolve().parent == PROJECT_ROOT / "src" / "tgcli":
-        values.update(dotenv_values(PROJECT_ROOT / ".env"))
-    values.update(dotenv_values(ENV_FILE))
+        values.update(dotenv_values(PROJECT_ROOT / ".env", encoding="utf-8-sig"))
+    values.update(dotenv_values(ENV_FILE, encoding="utf-8-sig"))
     return values
 
 
 for _key, _value in _settings().items():
-    # 会话独立读取，避免网页子进程把配置文件里的会话误认为系统固定值。
+    # 会话和连接配置按需读取，避免子进程把文件值误认为环境覆盖。
     if (
         _key.startswith(("TELEGRAM_", "TG_"))
         and not _key.startswith(_PREFIX)
+        and _key not in _CONNECTION_KEYS
         and _key != "TG_CONFIG_FILE"
         and _value
     ):
         os.environ.setdefault(_key, _value)
 
 
-def require_credentials() -> tuple[int, str]:
+def connection_values() -> dict[str, str]:
+    """长期运行的 MCP 和网页也要读到最新文件，进程环境始终优先。"""
+    values = _settings()
+    result = {}
+    for key in _CONNECTION_KEYS:
+        value = os.environ.get(key, values.get(key)) or ""
+        # 引号内的空格可能是代理密码的一部分。
+        result[key] = value if key == "TELEGRAM_PROXY_PASSWORD" else value.strip()
+    return result
+
+
+class ConnectionConfigError(TgError):
+    def __init__(self, message: str, hint: str | None = None):
+        super().__init__(message, hint, code=2, kind="config_error")
+
+
+def require_credentials(values: dict | None = None) -> tuple[int, str]:
     """自定义凭据必须成对提供，两项均为空时使用内置配置。"""
-    raw_id = os.environ.get("TELEGRAM_API_ID", "").strip()
-    api_hash = os.environ.get("TELEGRAM_API_HASH", "").strip()
+    if values is None:
+        values = connection_values()
+    raw_id, api_hash = (values[key] for key in API_KEYS)
     if not raw_id and not api_hash:
         return _DEFAULT_API_ID, _DEFAULT_API_HASH
     if not raw_id or not api_hash:
-        raise TgError(
+        raise ConnectionConfigError(
             "自定义 API 需要同时填写 TELEGRAM_API_ID 和 TELEGRAM_API_HASH。",
             "将两项都留空即可使用内置 API。",
-            code=2,
         )
     if not re.fullmatch(r"[0-9]{1,10}", raw_id) or not 0 < int(raw_id) <= 2**31 - 1:
-        raise TgError("TELEGRAM_API_ID 需要填写有效的正整数。", code=2)
+        raise ConnectionConfigError("TELEGRAM_API_ID 需要填写有效的正整数。")
+    if not re.fullmatch(r"[0-9a-fA-F]{32}", api_hash):
+        raise ConnectionConfigError("TELEGRAM_API_HASH 应为 32 位十六进制字符。")
     return int(raw_id), api_hash
 
 
-def build_proxy() -> tuple | None:
-    """Build the telethon proxy tuple from TELEGRAM_PROXY_* vars.
+def _valid_proxy_host(host: str) -> bool:
+    # 表单校验只解析字面地址和域名格式，不触发 DNS 查询。
+    try:
+        ip_address(host)
+        return "%" not in host
+    except ValueError:
+        pass
+    try:
+        domain = host.removesuffix(".").encode("idna").decode("ascii")
+    except UnicodeError:
+        return False
+    if len(domain) > 253 or re.fullmatch(r"[0-9.]+", domain):
+        return False
+    return all(
+        re.fullmatch(r"[a-zA-Z0-9](?:[a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?", part)
+        for part in domain.split(".")
+    )
 
-    Telethon tuple form: (type, addr, port[, rdns, username, password]).
-    NOTE: the 4th element is rdns, NOT username.
-    """
-    ptype = os.environ.get("TELEGRAM_PROXY_TYPE", "").strip().lower()
-    host = os.environ.get("TELEGRAM_PROXY_HOST", "").strip()
-    port = os.environ.get("TELEGRAM_PROXY_PORT", "").strip()
-    if not (ptype or host or port):
+
+def proxy_timeout(values: dict | None = None) -> int:
+    if values is None:
+        values = connection_values()
+    raw = values["TELEGRAM_PROXY_TIMEOUT"] or "10"
+    if not re.fullmatch(r"[0-9]{1,2}", raw) or not 1 <= int(raw) <= 30:
+        raise ConnectionConfigError("连接超时应为 1 到 30 之间的整数秒。")
+    return int(raw)
+
+
+def build_proxy(values: dict | None = None) -> tuple | None:
+    """校验并构造 Telethon 代理参数，第 4 项是远程 DNS 开关。"""
+    if values is None:
+        values = connection_values()
+    ptype, host, port, user, pw = (values[key] for key in PROXY_KEYS)
+    ptype = ptype.lower()
+    if not (ptype or host or port or user or pw):
         return None
     if not (ptype and host and port):
-        raise TgError(
-            "请同时设置 TELEGRAM_PROXY_TYPE、TELEGRAM_PROXY_HOST 和 TELEGRAM_PROXY_PORT。", code=2
+        raise ConnectionConfigError(
+            "请同时设置 TELEGRAM_PROXY_TYPE、TELEGRAM_PROXY_HOST 和 TELEGRAM_PROXY_PORT。"
         )
-    user = os.environ.get("TELEGRAM_PROXY_USERNAME", "").strip()
-    pw = os.environ.get("TELEGRAM_PROXY_PASSWORD", "").strip()
-    rdns_raw = os.environ.get("TELEGRAM_PROXY_RDNS", "true").strip().lower()
-    rdns = rdns_raw not in ("0", "false", "no")
-    try:
-        port_int = int(port)
-    except ValueError:
-        raise TgError(f"TELEGRAM_PROXY_PORT must be an integer, got: {port}", code=2) from None
+    if ptype not in {"socks4", "socks5", "http"}:
+        raise ConnectionConfigError("代理类型仅支持 SOCKS4、SOCKS5 或 HTTP。")
+    if not _valid_proxy_host(host):
+        raise ConnectionConfigError("代理主机应为 IP 地址或域名，请单独填写端口。")
+    if not re.fullmatch(r"[0-9]{1,5}", port) or not 1 <= int(port) <= 65535:
+        raise ConnectionConfigError("代理端口应为 1 到 65535 之间的整数。")
+    if pw and not user:
+        raise ConnectionConfigError("使用代理密码时请同时填写用户名。")
+    if ptype == "socks4" and pw:
+        raise ConnectionConfigError("SOCKS4 仅支持填写用户名。")
+    rdns = values["TELEGRAM_PROXY_RDNS"].lower() not in ("0", "false", "no")
     if user:
-        return (ptype, host, port_int, rdns, user, pw)
-    return (ptype, host, port_int)
+        return (ptype, host, int(port), rdns, user, pw)
+    if not rdns:
+        return (ptype, host, int(port), rdns)
+    return (ptype, host, int(port))
 
 
 def normalize_account(label: str) -> str:
@@ -145,12 +200,12 @@ def batch_lock():
     return _file_lock(STATE_DIR / "batch.lock", "其他批次正在更新，请稍后重试。", wait=True)
 
 
-def write_atomic(path: Path, text: str) -> None:
+def write_atomic(path: Path, text: str, *, newline: str | None = None) -> None:
     path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
     temp = None
     try:
         with tempfile.NamedTemporaryFile(
-            mode="w", encoding="utf-8", dir=path.parent, delete=False
+            mode="w", encoding="utf-8", dir=path.parent, delete=False, newline=newline
         ) as stream:
             temp = Path(stream.name)
             stream.write(text)
@@ -180,7 +235,7 @@ def _record(account: str, settings=None) -> dict:
         values = _settings() if settings is None else settings
         return {"session": (values.get(key) or "").strip()}
     except ValueError as exc:
-        raise TgError(f"账号 {account} 的会话文件损坏，请重新登录。") from exc
+        raise TgError(f"账号 {account} 的会话文件损坏，请重新登录。", kind="local_error") from exc
 
 
 def ensure_login_allowed(account: str) -> None:
@@ -246,11 +301,23 @@ def clear_login(account: str, session: str) -> None:
             write_atomic(_account_file(account), "{}")
 
 
+class NoSession(TgError):
+    """指定标签没有本地会话。"""
+
+    def __init__(self, label: str):
+        super().__init__(
+            f"账号 {label} 尚未登录。",
+            f"tg login --web --account {label}",
+            code=2,
+            kind="no_session",
+        )
+
+
 def load_session(account: str | None = None) -> str:
     label = select_account(account)
     session = _record(label).get("session")
     if not session:
-        raise TgError(f"账号 {label} 尚未登录。", f"tg login --web --account {label}", code=2)
+        raise NoSession(label)
     return session
 
 
@@ -271,7 +338,16 @@ def list_accounts() -> dict:
             record = _record(label, settings)
         except (TgError, OSError) as exc:
             message = str(exc) if isinstance(exc, TgError) else "无法读取会话文件，请检查文件权限。"
-            rows.append({"account": label, "current": label == current, "error": message})
+            rows.append(
+                {
+                    "account": label,
+                    "current": label == current,
+                    "ok": False,
+                    "error": message,
+                    "code": "local_error",
+                    "retryable": False,
+                }
+            )
             continue
         if record.get("session"):
             rows.append(
