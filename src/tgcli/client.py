@@ -1,5 +1,6 @@
 """Telethon client factory and per-invocation lifecycle."""
 
+import asyncio
 import contextlib
 import logging
 import os
@@ -40,9 +41,25 @@ def build_client(
     return TelegramClient(session, api_id, api_hash, **kwargs, **options)
 
 
+async def _connect(client, rule) -> None:
+    await client.connect()
+    if rule is None:
+        return
+    me = await client.get_me()
+    if me is None:
+        raise TgError("账号授权已失效，请重新登录。", kind="session_expired")
+    if me.id != rule["user_id"]:
+        policy.denied("当前 Telegram 身份与账号授权不符。")
+
+
 @contextlib.asynccontextmanager
 async def run_with_client(
-    args, *, account: str | None = None, session: str | None = None, **options
+    args,
+    *,
+    account: str | None = None,
+    session: str | None = None,
+    startup_timeout: float | None = None,
+    **options,
 ) -> AsyncIterator[TelegramClient]:
     """One short-lived client per invocation: connect → yield → disconnect."""
     label = config.select_account(args.account if args is not None else account)
@@ -59,13 +76,8 @@ async def run_with_client(
         client = build_client(saved, **options)
         client.tg_account = label
         try:
-            await client.connect()
-            if rule is not None:
-                me = await client.get_me()
-                if me is None:
-                    raise TgError("账号授权已失效，请重新登录。", kind="session_expired")
-                if me.id != rule["user_id"]:
-                    policy.denied("当前 Telegram 身份与账号授权不符。")
+            # 监听接管断线通知之前，SDK 还可能在等待初始化或身份核对的 RPC。
+            await asyncio.wait_for(_connect(client, rule), timeout=startup_timeout)
             yield client
         finally:
             await client.disconnect()

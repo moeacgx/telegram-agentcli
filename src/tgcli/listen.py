@@ -377,9 +377,7 @@ async def _listen_account(args, stream) -> int:
     while not stream.finished:
         try:
             # 每个并发任务分别进入账号上下文，重连后重新核对身份和权限。
-            async with run_with_client(
-                args, startup_timeout=40, raise_last_call_error=True
-            ) as client:
+            async with run_with_client(args, startup_timeout=40) as client:
                 # Python 3.10 的 wait_for 在连接完成与取消同时发生时可能仍返回客户端。
                 if args.account in stream.stopping:
                     return 0
@@ -396,15 +394,19 @@ async def _listen_account(args, stream) -> int:
             if isinstance(exc, ProgressError):
                 error["message"] = str(exc)
             disconnected = error["code"] in {"network_error", "timeout", "server_error"}
-            if disconnected and error["retryable"]:
+            if disconnected:
                 error["event"] = "disconnected"
-                if args.resume:
-                    delay = error.get("retry_after") or 5
-                    error["retry_after"] = delay
+                error["retry_after"] = 5
+            elif error["code"] == "rate_limited" and "retry_after" in error:
+                error["event"] = "rate_limited"
+            # 等待限流解除时保留起点等待状态，启动和总时限仍由多账号协调器控制。
+            if args.resume and error["retryable"] and "retry_after" in error:
+                delay = max(1, error["retry_after"])
+                if disconnected:
                     error["message"] += f" {delay} 秒后重连补读。"
-                    stream.error(args.account, **error)
-                    await asyncio.sleep(delay)
-                    continue
+                stream.error(args.account, **error)
+                await asyncio.sleep(delay)
+                continue
             stream.terminal_error(args.account, **error)
             if disconnected or error["code"] == "session_expired":
                 return 2
