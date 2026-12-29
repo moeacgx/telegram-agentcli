@@ -142,4 +142,6 @@ def main() -> None:
 
 
 if __name__ == "__main__":
+    # Windows 的重定向输出可能使用 cp1252，构建日志统一用 UTF-8 输出中文。
+    sys.stdout.reconfigure(encoding="utf-8")
     main()
