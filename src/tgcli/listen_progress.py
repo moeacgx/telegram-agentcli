@@ -2,7 +2,7 @@
 
 import hashlib
 import json
-from contextlib import contextmanager
+from contextlib import ExitStack, contextmanager
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
@@ -15,6 +15,13 @@ from .output import TgError
 
 class HistoryGap(Exception):
     """历史记录未能覆盖已知的最新消息。"""
+
+
+class ProgressError(TgError):
+    """仅包含可公开的本地进度错误，不携带路径和底层异常原文。"""
+
+    def __init__(self, message):
+        super().__init__(message, kind="local_error")
 
 
 @dataclass
@@ -40,22 +47,22 @@ class Progress:
         except FileNotFoundError:
             # 即使首次没有会话，也要记住起点，以便补读离线期间出现的新会话。
             progress = cls(path, since, {})
-            progress.save()
+            progress.save(progress.positions)
             return progress
         except (AttributeError, KeyError, TypeError, ValueError, OverflowError, OSError) as exc:
-            raise TgError(f"无法读取监听进度，请检查 {path}。") from exc
+            raise ProgressError("无法读取监听进度，请检查本地进度文件。") from exc
 
-    def save(self) -> None:
-        data = {"version": 1, "since": int(self.since.timestamp()), "positions": self.positions}
+    def save(self, positions: dict[int, int]) -> None:
+        data = {"version": 1, "since": int(self.since.timestamp()), "positions": positions}
         try:
             config.write_atomic(self.path, json.dumps(data) + "\n")
         except OSError as exc:
-            raise TgError(f"无法写入监听进度，请检查 {self.path}。") from exc
+            raise ProgressError("无法保存监听进度，请检查本地存储。") from exc
+        self.positions = positions
 
     def commit(self, chat_id: int, message_id: int) -> None:
         if message_id > self.positions.get(chat_id, 0):
-            self.positions[chat_id] = message_id
-            self.save()
+            self.save(self.positions | {chat_id: message_id})
 
     async def messages(self, client, peer, chat_id: int, head, live: dict):
         """按 ID 升序合并历史和推送，以上次确认的位置为开区间下界。"""
@@ -72,12 +79,14 @@ class Progress:
             cursor = earlier[0].id if earlier else 0
         if head.id <= cursor:
             return
-        # 同一批推送可能乱序，已收到的消息也可能在拉取历史前被撤回。
-        buffered = [head]
-        buffered.extend(
-            live[message_id] for message_id in sorted(live, reverse=True)
-            if cursor < message_id < head.id
-        )
+
+        # 推送可能乱序或在补读前被撤回。分页等待期间新到的推送也要在越过其 ID 前合并。
+        def buffered_messages():
+            ids = (mid for mid in live if cursor < mid < head.id)
+            return [live.get(head.id, head)] + [live[mid] for mid in sorted(ids, reverse=True)]
+
+        buffered = buffered_messages()
+        seen = len(live)
         if head.id - cursor == len(buffered):
             for message in reversed(buffered):
                 yield message
@@ -91,16 +100,18 @@ class Progress:
                 continue
             if message.id > head.id or message.chat_id != chat_id:
                 raise HistoryGap
-            while buffered and buffered[-1].id <= message.id:
-                pushed = buffered.pop()
-                cursor = pushed.id
-                yield pushed
-            if message.id > cursor:
-                cursor = message.id
-                yield message
+            while cursor < message.id:
+                if len(live) != seen:
+                    buffered = buffered_messages()
+                    seen = len(live)
+                current = buffered.pop() if buffered[-1].id <= message.id else message
+                cursor = current.id
+                yield current
             if cursor == head.id:
                 return
         # 私聊和普通群的 ID 并不连续，不能用 ID 差判断漏读的条数。
+        if len(live) != seen:
+            buffered = buffered_messages()
         for message in reversed(buffered):
             if message.id != cursor + 1:
                 raise HistoryGap
@@ -114,5 +125,11 @@ def open_progress(args, user_id: int, target_id: int | None, since: datetime):
     subscription = [args.subscription or "default", target_id, args.scope, args.media, args.mentions]
     key = hashlib.sha256(json.dumps(subscription).encode()).hexdigest()
     path = config.STATE_DIR / "listen" / str(user_id) / f"{key}.json"
-    with config._file_lock(path.with_suffix(".lock"), "该身份的同一监听订阅已在运行。"):
+    with ExitStack() as stack:
+        try:
+            stack.enter_context(config._file_lock(path.with_suffix(".lock"), "监听订阅已被占用。"))
+        except TgError as exc:
+            raise ProgressError("该身份的同一监听订阅已在运行。") from exc
+        except OSError as exc:
+            raise ProgressError("无法打开监听进度锁，请检查本地存储。") from exc
         yield Progress.load(path, since)
