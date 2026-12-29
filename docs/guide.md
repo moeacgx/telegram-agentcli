@@ -254,8 +254,8 @@ Agents can open the same temporary page with `telegram_login` (MCP `login` scope
 Use `tg --account work doctor --json-v1` for one account or `tg doctor --all --json-v1` for all accounts.
 MCP supports `telegram_doctor(all_accounts=true)` and the Skill accepts the same CLI arguments. Check `local`, `authorized` and `error.code` for each account. An unknown authorization state (e.g. network failure) is `null`. Expired authorization is `false`. One failure preserves the other results.
 
-To configure a new installation manually, copy `.env.example` to
-`~/.config/telegram-agentcli/.env`. The CLI, MCP server and Skill share these settings.
+For manual setup, use the repository’s [.env.example](../.env.example) as a reference and add the entries you need to
+`~/.config/telegram-agentcli/.env`. The CLI, MCP server and Skill share this file.
 Environment variables take precedence.
 
 | Variable | Meaning |
@@ -267,10 +267,9 @@ Environment variables take precedence.
 | `TELEGRAM_PROXY_USERNAME/PASSWORD/RDNS` | Optional proxy auth / remote DNS |
 | `TELEGRAM_DEVICE_MODEL/SYSTEM_VERSION/APP_VERSION` | Optional stable device identity |
 
-System variables take precedence. Set `TG_CONFIG_FILE` to an absolute path for an
-isolated configuration. The default installation also reads legacy settings
-from the source checkout. Each login has its own file under
-`~/.config/telegram-agentcli/accounts/` or under `<TG_CONFIG_FILE>.tg/accounts/`.
+Only a source checkout with the default configuration also reads the legacy `.env` in the repository root. Before switching to a standalone package, merge the entries you still need into the user configuration file and preserve existing values.
+
+Sessions default to `~/.config/telegram-agentcli/accounts/`. To use a separate configuration, set `TG_CONFIG_FILE` to an absolute file path. Sessions then live in `<TG_CONFIG_FILE>.tg/accounts/`. Keep the same path when switching installations.
 Use a different label if an environment variable pins the current session.
 
 ## FAQ

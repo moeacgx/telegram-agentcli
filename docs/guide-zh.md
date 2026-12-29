@@ -265,7 +265,7 @@ MCP 使用 `telegram_login_batch`，传入唯一的 `request_id`。用 `count` �
 2. 选择保留、直连、SOCKS4、SOCKS5 或 HTTP 代理。点击「检查连接」会通过候选配置向 `api.telegram.org:443` 做限时 TLS 握手。该步骤只检查网络，在线授权由登录或诊断核实。
 3. 勾选影响范围并保存后继续登录。共用此文件的所有账号将在建立新连接时使用新值，其他配置会保留。远程网页还需在运行设备上读取页面指定文件中的临时授权码。密钥、授权码和代理凭据仅在管理员页面输入。
 
-系统环境变量优先。受覆盖的字段请在运行设备上管理。手动配置时可参考 `.env.example`，默认路径为 `~/.config/telegram-agentcli/.env`。
+系统环境变量优先。受覆盖的字段请在运行设备上管理。手动配置时可参考仓库里的 [.env.example](../.env.example)，将需要的配置项写入 `~/.config/telegram-agentcli/.env`。CLI、MCP 和 Skill 共用这份配置。
 
 单账号用 `tg --account 工作号 doctor --json-v1`，全部账号用 `tg doctor --all --json-v1`。
 MCP 使用 `telegram_doctor(all_accounts=true)`，Skill 使用相同 CLI 参数。逐账号查看 `local`、`authorized` 和 `error.code`。
@@ -280,10 +280,9 @@ MCP 使用 `telegram_doctor(all_accounts=true)`，Skill 使用相同 CLI 参数�
 | `TELEGRAM_PROXY_USERNAME/PASSWORD/RDNS` | 可选代理认证 / 远程 DNS |
 | `TELEGRAM_DEVICE_MODEL/SYSTEM_VERSION/APP_VERSION` | 可选设备标识（显示在 TG 设置→设备） |
 
-程序优先读取系统环境变量，也支持用 `TG_CONFIG_FILE` 指定配置文件绝对路径。
-默认使用专用目录，源码安装仍可读取本仓库根目录的旧配置。会话分别保存在
-`~/.config/telegram-agentcli/accounts/`。指定配置文件时，状态目录为配置文件路径追加
-`.tg`。系统环境变量固定的会话需使用其他标签登录，避免登录后仍沿用原账号。
+仅源码安装在使用默认配置路径时会额外读取仓库根目录的旧 `.env`。切换到独立包前，把仍需使用的项合入用户目录的 `.env`，保留已有配置。
+
+会话默认保存在 `~/.config/telegram-agentcli/accounts/`。也可以用 `TG_CONFIG_FILE` 指定配置文件的绝对路径，程序会将会话保存在 `<配置文件路径>.tg/accounts/`。切换安装方式时请沿用该路径。系统环境变量固定的会话需使用其他标签登录，避免登录后仍沿用原账号。
 
 ## 常见问题
 
