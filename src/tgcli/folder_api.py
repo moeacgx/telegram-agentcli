@@ -13,7 +13,7 @@ from starlette.responses import JSONResponse
 from starlette.routing import Route, Router
 
 from . import config, folder_links, folder_sync
-from .api_tasks import ApiError, execute_once, public_error, task_info, unknown_write
+from .api_tasks import ApiError, execute_once, public_error, task_error, task_info
 from .client import run_with_client
 from .http_common import header_authorized, port_arg
 from .output import TgError
@@ -152,9 +152,9 @@ class FolderAPI:
             )
         except Exception as exc:
             # 任务内部的 ApiError 已完成分类，外层超时或断开连接仍需关联原任务。
-            write = scope.get("state", {}).get("folder_write")
-            if write and not isinstance(exc, ApiError):
-                error = unknown_write(*write)
+            task = scope.get("state", {}).get("folder_task")
+            if task and not isinstance(exc, ApiError):
+                error = task_error(exc, *task)
             else:
                 error = public_error(exc)
         response = JSONResponse(error.body, error.status, headers={"Cache-Control": "no-store"})
@@ -200,9 +200,8 @@ class FolderAPI:
             if not reading and data["user_id"] != me.id:
                 raise ApiError(409, "identity_changed", "账号对应的用户已变化，请重新选择账号。")
 
-            async def write():
-                # 验参和持久化去重通过后，才可能真正写入。
-                request.state.folder_write = (identity, data["request_id"])
+            async def write(task_id, state):
+                request.state.folder_task = (task_id, data["request_id"], state)
                 return await _operate(client, operation, path, data)
 
             # 同一 Telegram 用户可能绑定多个标签，按真实身份串行读改写。

@@ -4,11 +4,14 @@ from telethon import functions, types
 
 from . import folder_links as links
 from .dialogs import _filter_title, _find_filter, _get_filters, create_filter, save_filter
-from .output import TgError
+from .output import TgError, mark_write
 
 
 class SyncConflict(TgError):
     """Telegram 的最新状态和期望有差异，可重新读取后继续增量同步。"""
+
+    def __init__(self, message):
+        super().__init__(message, kind="sync_conflict")
 
 
 async def _members(client, folder):
@@ -47,23 +50,23 @@ async def chats(client, folder_id):
     return rows
 
 
-async def _candidates(client, ids, sharing):
+async def _candidates(client, ids, *, sharing, preview):
     dialogs = await links.matching_dialogs(client, ids)
     allowed = {}
     for key in ids:
         dialog = dialogs.get(key)
-        if not dialog or not isinstance(dialog.entity, (types.Channel, types.Chat)):
-            continue
-        if dialog.entity.left or getattr(dialog.entity, "deactivated", False):
+        if not dialog or not links._active_chat(dialog.entity):
             continue
         if sharing and not links._can_share(dialog.entity, links._chat_info(key, dialog.entity)):
+            if not preview:
+                raise TgError("当前账号缺少分享所选会话的邀请权限。", kind="permission_denied")
             continue
         allowed[key] = dialog.input_entity
     return allowed, [key for key in ids if key not in allowed]
 
 
 async def create(client, ids, title=None):
-    peers, skipped = await _candidates(client, ids, sharing=True)
+    peers, skipped = await _candidates(client, ids, sharing=True, preview=title is None)
     result = {"added": list(peers), "skipped_ids": skipped}
     if title is not None:
         if skipped or not peers:
@@ -94,7 +97,7 @@ async def sync(client, folder_id, add, remove, slug=None, *, preview=False):
     shared = invite["chat_ids"] if invite else []
     excluded = {await client.get_peer_id(p) for p in getattr(folder, "exclude_peers", [])}
     needed = [key for key in add if key not in current or (invite and key not in shared)]
-    candidates, skipped = await _candidates(client, needed, sharing=bool(invite))
+    candidates, skipped = await _candidates(client, needed, sharing=bool(invite), preview=preview)
     skipped.extend(key for key in needed if key in excluded and key not in skipped)
     if skipped and not preview:
         raise TgError(f"请检查频道成员状态、排除规则和邀请权限：{skipped}")
@@ -145,6 +148,7 @@ async def sync(client, folder_id, add, remove, slug=None, *, preview=False):
         request = functions.chatlists.EditExportedInviteRequest(
             types.InputChatlistDialogFilter(folder.id), slug, peers=[peers[key] for key in desired]
         )
+        mark_write()
         updated = await client(request)
         _verify_link(links._link_info(updated), invite, desired)
         if removed:

@@ -267,7 +267,7 @@ async def save_filter(client, folder):
     request = functions.messages.UpdateDialogFilterRequest(id=folder.id, filter=folder)
     mark_write()
     if not await client(request):
-        raise TgError("Telegram 未确认文件夹更新，请核对文件夹内容。")
+        raise TgError("Telegram 未确认文件夹更新，请核对文件夹内容。", kind="write_unknown")
 
 
 async def create_filter(client, title, peers):

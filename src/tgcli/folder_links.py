@@ -80,10 +80,14 @@ def _chat_info(chat_id, entity):
     }
 
 
-def _can_share(entity, row):
+def _active_chat(entity):
     if not isinstance(entity, (types.Channel, types.Chat)) or entity.left:
         return False
-    if isinstance(entity, types.Chat) and (entity.deactivated or entity.migrated_to):
+    return not isinstance(entity, types.Chat) or not (entity.deactivated or entity.migrated_to)
+
+
+def _can_share(entity, row):
+    if not _active_chat(entity):
         return False
     if entity.creator or (entity.admin_rights and entity.admin_rights.invite_users):
         return True
@@ -116,6 +120,10 @@ async def _share_peers(client, folder, chats):
     rows = {key: _chat_info(key, entities.get(key)) for key in peers}
     selected = _select(rows, chats)
     skipped = [key for key in selected if not _can_share(entities.get(key), rows[key])]
+    if (chats is not None or len(skipped) == len(selected)) and any(
+        _active_chat(entities.get(key)) for key in skipped
+    ):
+        raise TgError("当前账号缺少分享所选会话的邀请权限。", kind="permission_denied")
     if skipped and chats is not None:
         raise TgError(f"指定的会话无法分享，请检查邀请权限和成员状态：{skipped}")
     allowed = [peers[key] for key in selected if key not in skipped]
@@ -242,6 +250,8 @@ async def join(client, link: str, chats=None):
     selected = _select(rows, chats)
     policy.pin_target("chats", *sorted(selected))
     pending = [key for key in selected if not rows[key]["already_added"]]
+    # 选择不变时，管理员中途退出的群也不能在重试中被自动重新加入。
+    policy.pin_target("pending", *sorted(pending))
     if not pending and not info["already_added"]:
         raise TgError("该链接没有可添加的会话。")
     if pending:
