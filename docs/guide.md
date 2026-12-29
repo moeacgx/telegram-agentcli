@@ -19,18 +19,34 @@ Connect your agent through [MCP](#mcp) or install the [Skill](#skill). For just 
 
 ## MCP
 
-Merge this example into an MCP client that supports stdio. It enables reading and sign-in. Once connected, ask “Which Telegram accounts are available and which one is the default?”
+### Recommended transport · Streamable HTTP
+
+Generate a random token locally. Store it in the server's `TG_MCP_TOKEN` environment variable and in the client's secret store. Start the server and leave it running.
+
+```sh
+tg-mcp --transport streamable-http --port 8765 --scopes read,login
+```
+
+On the same machine, add a Streamable HTTP server at `http://127.0.0.1:8765/mcp` in your MCP client.
+Set the `Authorization: Bearer <token>` header using the saved token. Once connected, ask “Which Telegram accounts are available and which one is the default?”
+
+<details>
+<summary>Configuration for clients that only support stdio</summary>
 
 ```json
 {
   "mcpServers": {
     "telegram": {
       "command": "tg-mcp",
-      "args": ["--scopes", "read,login"]
+      "args": ["--transport", "stdio", "--scopes", "read,login"]
     }
   }
 }
 ```
+
+</details>
+
+### Tool permissions
 
 The default scope is `read`. Add `write` for sending messages and `admin` to manage public usernames, privacy or ownership. Use `read,login,write,admin` for all tools. `--scopes` takes precedence over `TG_MCP_SCOPES`.
 
@@ -47,7 +63,7 @@ The default scope is `read`. Add `write` for sending messages and `admin` to man
 | `login` for sign-in, `admin` for transfers | `telegram_task_cancel` |
 
 <details>
-<summary>Tool arguments, retries and Streamable HTTP</summary>
+<summary>Tool arguments and retries</summary>
 
 List labels with `telegram_accounts`, pass `account` on individual calls, and use
 `telegram_use_account` for an explicit default change. `telegram_chats` supports
@@ -58,10 +74,6 @@ omit the account retain their original account across default changes. Transfer 
 `chat_id` and `user_id`. Use `dry_run=true` for a preview. For authorized direct
 execution, pass both `confirm=true` and `two_factor_secret`. MCP clients may log
 tool arguments. The Skill can also use `--confirm --2fa-stdin`.
-
-For Streamable HTTP, set `TG_MCP_TOKEN` and run
-`tg-mcp --transport streamable-http --port 8765`. Connect to
-`http://127.0.0.1:8765/mcp` with `Authorization: Bearer <token>`.
 
 </details>
 
