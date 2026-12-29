@@ -61,7 +61,7 @@ tg login --web
 
 ## 🗓️ 开发待办
 
-勾选表示已在 **v0.10.0** 实现。点击各项查看验收进度或反馈使用体验。
+勾选表示已在 **v0.10.1** 实现。点击各项查看验收进度或反馈使用体验。
 
 - [x] [MCP 默认启动与接入优先使用 Streamable HTTP，兼容 stdio (#8)](https://github.com/moeacgx/telegram-agentcli/issues/8)
 - [x] [网页配置 API 和代理，诊断账号状态 (#9)](https://github.com/moeacgx/telegram-agentcli/issues/9)

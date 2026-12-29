@@ -62,7 +62,7 @@ Open the complete login URL. Once signed in, try `tg chats -u` to see unread cha
 
 ## 🗓️ Development roadmap
 
-Checked items are implemented in **v0.10.0**. Open each issue to see verification progress or share feedback.
+Checked items are implemented in **v0.10.1**. Open each issue to see verification progress or share feedback.
 
 - [x] [Prefer Streamable HTTP for MCP startup and setup, with stdio compatibility (#8)](https://github.com/moeacgx/telegram-agentcli/issues/8)
 - [x] [Configure API credentials and proxies in the browser and check account health (#9)](https://github.com/moeacgx/telegram-agentcli/issues/9)
