@@ -30,13 +30,18 @@
 
 ## Want your agent to install it?
 
-To install **telegram-agentcli**, copy this into an agent that can run commands on your computer.
+To install **telegram-agentcli**, copy this into an agent that can run commands on your computer. You can sign in with the defaults or [apply for your own Telegram API credentials](https://my.telegram.org/apps).
 
 ~~~text
 Install the main branch of https://github.com/moeacgx/telegram-agentcli on this machine.
-Follow the repository instructions, install with uv and configure MCP with read,login.
-If this client only supports Skills, install the telegram-agent Skill instead. Keep existing configuration.
-Run tg accounts --json first. If I need to sign in, run tg login --web and send me the full URL.
+Install with uv as documented. Preserve my configuration and ask before replacing existing API credentials.
+Before sign-in, ask whether I want to use my own Telegram API credentials.
+- No (default) — Use the built-in credentials for Telegram's official client (API ID 6).
+- Yes — If I need credentials, open https://my.telegram.org/apps and wait for me to return.
+  Help me enter TELEGRAM_API_ID and TELEGRAM_API_HASH locally and save both in the active config file.
+  Keep the API hash out of chat.
+Configure MCP with read,login. If this client only supports Skills, install the telegram-agent Skill instead.
+Run tg accounts --json. If I need to sign in, run tg login --web and send me the full URL.
 I'll use the QR code or phone option in my browser. Verify the account and give me one prompt to try.
 ~~~
 
