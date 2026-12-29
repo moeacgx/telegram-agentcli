@@ -10,6 +10,7 @@ from telethon import functions, types
 
 from .client import run_with_client
 from .output import TgError, fmt_date, json_pp
+from .preview import preview_info, print_preview
 from .resolve import resolve_chat
 
 _UNIT_SECONDS = {"s": 1, "m": 60, "h": 3600, "d": 86400}
@@ -37,11 +38,51 @@ def parse_when(spec: str) -> datetime:
     )
 
 
+async def preview_send(
+    client, entity, text: str, reply_to: int | None = None, parse_mode: str | None = None
+) -> dict:
+    """预览发送参数，目标由调用方通过 resolve_chat(..., exact=True) 固定。"""
+    info = await preview_info(client, entity, "send")
+    if reply_to is not None:
+        impact = f"将在该会话中回复消息 {reply_to}。"
+    elif info["chat_id"] == info["actor"]["user_id"]:
+        impact = "将消息保存到当前账号的收藏夹。"
+    elif info["chat_type"] == "channel":
+        impact = "将在频道发布一条消息，频道订阅者可见。"
+    elif info["chat_type"] in ("group", "supergroup"):
+        impact = "将在群内发送一条消息，群成员可见。"
+    else:
+        impact = "将向该用户发送一条私聊消息。"
+    return {
+        **info,
+        "text": text,
+        "reply_to": reply_to,
+        "parse_mode": parse_mode,
+        "impact": impact,
+    }
+
+
 async def cmd_send(args) -> None:
+    text = " ".join(args.text)
+    if not text:
+        raise TgError("消息内容不能为空。")
     async with run_with_client(args) as client:
         entity = await resolve_chat(client, args.chat, exact=True)
-        msg = await client.send_message(entity, " ".join(args.text), parse_mode=args.parse_mode)
-        print(f"Message sent (id: {msg.id})")
+        if args.dry_run:
+            info = await preview_send(client, entity, text, parse_mode=args.parse_mode)
+            if args.json:
+                print(json_pp(info))
+            else:
+                print_preview(info)
+                print(f"格式　{info['parse_mode'] or '纯文本'}")
+                print(f"原文　{info['text']!r}")
+            return
+        msg = await client.send_message(entity, text, parse_mode=args.parse_mode)
+        if args.json:
+            result = {"ok": True, "action": "send", "chat_id": msg.chat_id, "message_id": msg.id}
+            print(json_pp(result))
+        else:
+            print(f"Message sent (id: {msg.id})")
 
 
 async def cmd_reply(args) -> None:
@@ -353,6 +394,7 @@ def setup(subparsers, common=None) -> None:
     sp.add_argument("chat")
     sp.add_argument("text", nargs="+")
     sp.add_argument("-p", "--parse-mode", default=None, choices=["md", "markdown", "html"])
+    sp.add_argument("--dry-run", action="store_true", help="仅预览账号、会话和消息，不发送")
     sp.set_defaults(func=cmd_send)
 
     sp = subparsers.add_parser(
