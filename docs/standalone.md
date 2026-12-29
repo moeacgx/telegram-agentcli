@@ -50,7 +50,7 @@ cd telegram-agentcli-*/
 先运行 `tg accounts --json` 查看已有账号。添加账号时运行 `tg login --account 工作号 --web`，打开返回的完整链接登录，再用 `tg me --account 工作号` 核对身份。
 
 - **CLI**　运行 `tg --help` 查看命令，`tg use 工作号` 可设置默认账号。
-- **MCP**　为服务端设置随机令牌 `TG_MCP_TOKEN`，运行 `tg-mcp --transport streamable-http --port 8765 --scopes read,login`。客户端连接 `http://127.0.0.1:8765/mcp`，请求头填 `Authorization: Bearer <令牌>`。使用 stdio 时，客户端命令填 `tg-mcp` 的绝对路径，参数填 `--transport stdio --scopes read,login`。
+- **MCP**　为服务端设置随机令牌 `TG_MCP_TOKEN`，运行 `tg-mcp`。客户端连接 `http://127.0.0.1:8765/mcp`，请求头填 `Authorization: Bearer <令牌>`。默认只读，发起网页登录时加 `--scopes read,login`。仅支持 stdio 时，客户端命令填 `tg-mcp` 的绝对路径，参数填 `--transport stdio`。
 - **Skill**　把包里的 `skills/telegram-agent` 整个目录复制到 Agent 的技能目录，让 Agent 能在 `PATH` 中找到 `tg-skill`。用 `tg-skill accounts --json` 核对账号。它调用同目录的 `tg`，支持 `tg-skill wait <任务编号>`。
 - **文件夹 REST 服务**　设置独立的随机令牌 `TG_API_TOKEN`，使用可打印的 ASCII 字符。运行 `tg-api --port 8767`，服务地址为 `http://127.0.0.1:8767`。
 

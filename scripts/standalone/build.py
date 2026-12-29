@@ -119,6 +119,10 @@ def smoke_check(archive: Path, name: str, release: str, work: Path) -> None:
 
 def main() -> None:
     release = version("telegram-agentcli")
+    if os.environ.get("GITHUB_REF_TYPE") == "tag":
+        tag = os.environ["GITHUB_REF_NAME"]
+        if tag != f"v{release}":
+            raise RuntimeError(f"发布标签 {tag} 与项目版本 v{release} 不一致。")
     name = f"telegram-agentcli-{release}-{native_target()}"
     output = ROOT / "dist" / "standalone"
     output.mkdir(parents=True, exist_ok=True)
