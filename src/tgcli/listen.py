@@ -467,7 +467,9 @@ async def _run(args) -> int:
                 if deadline is None:
                     # 等待期间可能所有起点都已落盘，健康账号继续等待首条消息。
                     expired = {
-                        task: account for task, account in tasks.items() if account in stream.starting
+                        task: account
+                        for task, account in tasks.items()
+                        if account in stream.starting
                     }
                     if expired:
                         await stream.stop_accounts(expired)

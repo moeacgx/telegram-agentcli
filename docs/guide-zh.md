@@ -288,9 +288,8 @@ MCP 使用 `telegram_doctor(all_accounts=true)`，Skill 使用相同 CLI 参数�
 
 - **`AuthKeyDuplicatedError`** —— 两个在线客户端共用了同一个会话。先
   `tg logout` 再 `tg login --qr` 生成新会话即可。
-- **`FloodWaitError`** —— Telegram 限流；60 秒内自动等待，更长的会明确提示。
-- **"cannot reach Telegram"** —— 检查代理是否存活（如 Clash 127.0.0.1:7890）
-  以及 `.env` 里的 `TELEGRAM_PROXY_*`。
+- **`FloodWaitError`** —— 普通交互命令可能自动等待最多 60 秒。`--json-v1`、MCP、网页和文件夹 REST 会直接报告限流。Agent 应读取 `retry_after`，按秒等待后再重试允许重试的项。
+- **连接失败** —— 在登录页检查网络和代理（如 Clash `127.0.0.1:7890`），用 `tg doctor --all --json-v1` 核对各账号。
 
 ## 可以直接这样说
 

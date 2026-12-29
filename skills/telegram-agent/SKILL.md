@@ -96,7 +96,7 @@ python <技能目录>/scripts/telegram.py --account 工作号 folder-link-revoke
 
 管理员可以在单账号登录网页选择内置或自定义 API、检查代理。只通过管理员页面输入凭据。调用 `doctor --all --json-v1` 或 `--account 工作号 doctor --json-v1` 读取脱敏结果。区分缺少本地会话、配置问题、网络错误和失效授权，在线状态未确定时保留未知状态。
 
-需要可恢复的群组提及监听时运行 `--account 工作号,个人号 listen --groups --mentions --subscription 值班 --timeout 300 --json-v1`。每行独立解析，遇到积压等它分页，出现 `history_gap` 告知用户缺口。保留相同的订阅名、账号和筛选条件继续。
+需要可恢复的群组提及监听时运行 `--account 工作号,个人号 listen --groups --mentions --subscription 值班 --timeout 300 --json-v1`。每行独立解析，遇到积压等它分页。出现 `history_gap` 时报告已确认的 `after_id`，出现 `start_gap=true` 时核对该账号从 `since` 起的历史。保留相同订阅名、账号和筛选条件继续。超时退出码为 3，取消为 130。
 
 自主回复由本机管理员按实际身份和会话启用。先检查 `--account 工作号 auto-reply <会话ID> <原消息ID> <回复文本> --request-id <编号> --dry-run --json-v1`。授权范围内正式提交时去掉 `--dry-run`，保留原编号。人工接管、暂停、已有回复、目标错误或超限时停止，禁止改用普通发送绕过规则。恢复后重新核对消息。
 

@@ -19,14 +19,17 @@ tg --account 工作号,个人号 chats --json-v1
 ```jsonl
 {"version":1,"status":"ok","account":"工作号","data":[{"id":123,"name":"示例"}]}
 {"version":1,"status":"empty","account":"工作号","data":[]}
-{"version":1,"status":"error","error":{"code":"invalid_request","message":"请求参数无效，请核对参数后重试。","retryable":false}}
+{"version":1,"status":"error","error":{"code":"invalid_request","message":"请求参数无效，请核对必填项、格式和目标后重试。","retryable":false}}
 {"version":1,"status":"error","error":{"code":"permission_denied","message":"权限不足，请核对账号和操作权限。","retryable":false}}
-{"version":1,"status":"error","error":{"code":"rate_limited","message":"Telegram 已限流，请等待后再试。","retryable":true,"retry_after":37}}
+{"version":1,"status":"error","error":{"code":"rate_limited","message":"Telegram 已限流，请等待 37 秒后重试。","retryable":true,"retry_after":37}}
 ```
 
 多账号部分失败时 `status=partial`，保留 `data.results` 或 `data.accounts` 里的每个账号结果。即使退出码非零也要读取标准输出。只对可重试的失败项重试。
 `session_expired` 需要重新登录，`config_error` 需要检查本机配置。`write_unknown` 时先核对任务和实际消息。仍在同一服务进程且去重记录有效时，使用原账号、原参数和原 `request_id`，避免重复提交。
 网页登录用 `login --web`，仅把首次返回的临时链接交给管理员。持续监听每行返回一个 JSON 对象。
+网页任务的错误见 `data.error`，批量登录按 `data.items[].error` 查看。提交中的任务失去心跳超过 60 秒会报告 `write_unknown`，请用原 `task_id` 复查。
+
+批量转发、邀请和导入联系人按 `data.results` 核对每一项，`not_attempted` 表示还未提交邀请的用户。联系人导入的 `client_id` 从 0 起算，`contact_unmatched` 表示没有匹配用户，仅对 `retry_contacts` 列出的行重试。
 
 ## 基础
 
@@ -215,7 +218,11 @@ tg auto-reply-config resume-all
 tg --account 工作号,个人号 listen --groups --mentions --subscription 值班 --timeout 300 --json-v1
 ```
 
-可指定会话或选择 `--private`、`--groups`，并叠加 `--mentions`、`--media`。首次从启动所在秒开始，后续按实际身份、订阅和会话补读，过滤过的记录也会推进。`backlog` 说明仍在分页，`history_gap` 提示缺口。先输出再保存进度，异常退出后可按账号、会话 ID 和消息 ID 消除重复。`--once` 收到任一账号第一条匹配后退出，`Ctrl+C` 取消。
+可指定会话或选择 `--private`、`--groups`，并叠加 `--mentions`、`--media`。`--resume` 首次从启动所在秒（含）开始，重启时按实际账号身份、订阅名、会话和过滤条件恢复。改变过滤条件会使用独立进度。被过滤的记录也会推进进度。先输出再保存，异常退出后可按账号、会话 ID 和消息 ID 消除重复。
+
+保存进度时，连接初始化每次最多等待 40 秒。断线后间隔 5 秒重连，Telegram 给出 `retry_after` 时按指定秒数等待。每次重连和定时扫描都会补读可见历史。`backlog` 表示继续分页，`history_gap` 表示只确认到 `after_id`，下次扫描重试。已撤回且历史中不可见的消息可能无法恢复。
+
+多账号 `--resume --once` 会等各账号保存起点或明确失败，再交付首条匹配消息。`--timeout` 是整条命令的总时限。未设总时限时，多账号单次监听最多等 60 秒初始化，超限账号停止，其他账号继续等待消息，最终退出码为 `3`。`start_gap=true` 表示该账号起点未确认，请从 `since` 起核对历史。按 `Ctrl+C` 可取消监听。
 
 全局选项：`--account <标签>`（当前命令）、`--json`（原始 JSON 输出）。
 退出码：`0` 成功、`1` 命令错误、`2` 配置/连接/会话错误、`3` listen 超时、`130` 中断。

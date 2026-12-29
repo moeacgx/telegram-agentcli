@@ -122,7 +122,13 @@ class Progress:
 @contextmanager
 def open_progress(args, user_id: int, target_id: int | None, since: datetime):
     # 订阅由实际会话和过滤条件决定。别名、账号标签、输出格式和超时不参与。
-    subscription = [args.subscription or "default", target_id, args.scope, args.media, args.mentions]
+    subscription = [
+        args.subscription or "default",
+        target_id,
+        args.scope,
+        args.media,
+        args.mentions,
+    ]
     key = hashlib.sha256(json.dumps(subscription).encode()).hexdigest()
     path = config.STATE_DIR / "listen" / str(user_id) / f"{key}.json"
     with ExitStack() as stack:

@@ -239,7 +239,7 @@ Agents can open the same temporary page with `telegram_login` (MCP `login` scope
 Use `tg --account work doctor --json-v1` for one account or `tg doctor --all --json-v1` for all accounts.
 MCP supports `telegram_doctor(all_accounts=true)` and the Skill accepts the same CLI arguments. Check `local`, `authorized` and `error.code` for each account. An unknown authorization state (e.g. network failure) is `null`. Expired authorization is `false`. One failure preserves the other results.
 
-To use your own API credentials or a proxy, copy `.env.example` to
+To configure a new installation manually, copy `.env.example` to
 `~/.config/telegram-agentcli/.env`. The CLI, MCP server and Skill share these settings.
 Environment variables take precedence.
 
@@ -262,10 +262,8 @@ Use a different label if an environment variable pins the current session.
 
 - **`AuthKeyDuplicatedError`** — two live clients share one session. Run
   `tg logout` then `tg login --qr` to create a fresh one.
-- **`FloodWaitError`** — Telegram rate limit; the CLI waits up to 60s
-  automatically, longer waits are reported.
-- **"cannot reach Telegram"** — check the proxy (e.g. Clash on
-  `127.0.0.1:7890`) and `TELEGRAM_PROXY_*` in `.env`.
+- **`FloodWaitError`** — Interactive commands may wait up to 60 seconds automatically. With `--json-v1`, MCP, the administrator page or folder REST, flood waits are reported directly. Wait `retry_after` seconds when provided and retry only eligible items.
+- **Connection failure** — Check the network and proxy on the sign-in page, then inspect each account with `tg doctor --all --json-v1`.
 
 ## Try asking your agent
 

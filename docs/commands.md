@@ -19,14 +19,18 @@ Examples below show success, empty results, invalid arguments, insufficient perm
 ```jsonl
 {"version":1,"status":"ok","account":"work","data":[{"id":123,"name":"Example"}]}
 {"version":1,"status":"empty","account":"work","data":[]}
-{"version":1,"status":"error","error":{"code":"invalid_request","message":"请求参数无效，请核对参数后重试。","retryable":false}}
+{"version":1,"status":"error","error":{"code":"invalid_request","message":"请求参数无效，请核对必填项、格式和目标后重试。","retryable":false}}
 {"version":1,"status":"error","error":{"code":"permission_denied","message":"权限不足，请核对账号和操作权限。","retryable":false}}
-{"version":1,"status":"error","error":{"code":"rate_limited","message":"Telegram 已限流，请等待后再试。","retryable":true,"retry_after":37}}
+{"version":1,"status":"error","error":{"code":"rate_limited","message":"Telegram 已限流，请等待 37 秒后重试。","retryable":true,"retry_after":37}}
 ```
 
 On `partial`, check each account in `data.results` or `data.accounts`. Read stdout even on nonzero exit and retry only retryable failures.
 Sign in again for `session_expired` and check local configuration for `config_error`. For `write_unknown`, check the task or actual messages first. Reuse the original account, parameters and `request_id` while the same server still holds the deduplication record.
 Use `login --web` for sign-in and give the initial temporary link only to the administrator. Streaming listeners emit one JSON object per line.
+
+Web tasks report failures in `data.error` and batch sign-ins use `data.items[].error`. When a submission loses its heartbeat for over 60 seconds, check the original `task_id` again after receiving `write_unknown`.
+
+Check `data.results` for per-item forwarding, invitation and contact import results. `not_attempted` lists users whose invitations were never submitted. Contact imports use zero-based `client_id` values. `contact_unmatched` means no user matched. Retry only rows in `retry_contacts`.
 
 ## Core
 
@@ -215,7 +219,11 @@ Another connection using the same account can interrupt push delivery. Use `--re
 tg --account work,personal listen --groups --mentions --subscription inbox --timeout 300 --json-v1
 ```
 
-Choose one chat, `--private` or `--groups`, then optionally add `--mentions` or `--media`. The first run starts at the current second. Catch-up uses the actual identity, subscription and chat. Filtered messages also advance progress. `backlog` indicates paging and `history_gap` indicates a gap. Output precedes persistence, so deduplicate replays by account, chat and message ID. `--once` stops after the first matching account delivers a message. Use Ctrl+C to cancel.
+Choose a chat, `--private` or `--groups`, then optionally add `--mentions` or `--media`. The first `--resume` run includes the second when the command started. Progress is scoped to the actual account identity, subscription name, chat and filters. Changing filters starts a separate subscription. Filtered messages also advance progress. Output precedes persistence, so deduplicate replays by account, chat and message ID.
+
+With saved progress, each connection attempt has a 40-second initialization timeout. The listener reconnects after 5 seconds on disconnect and honors Telegram's `retry_after` in seconds. It checks visible history on reconnect and periodically. `backlog` indicates paging. A `history_gap` preserves progress through `after_id` for the next scan. Deleted messages missing from history may be unrecoverable.
+
+Multi-account `--resume --once` waits for each account to save its starting point or report a failure before delivering the first match. `--timeout` covers the entire command. Without a total timeout, this mode allows 60 seconds for startup, stops accounts that time out and continues listening on healthy accounts, with eventual exit code `3`. If `start_gap=true`, check that account's history from `since`. Press Ctrl+C to cancel.
 
 Global flags: `--account <label>` (per command), `--json` (raw JSON output).
 Exit codes: `0` ok, `1` command error, `2` config/connection/session error,
