@@ -81,6 +81,8 @@ async def set_username(client, chat: str, username: str, *, dry_run: bool = Fals
     _require_change_info(entity)
     upgraded = isinstance(entity, types.Chat)
     if upgraded:
+        if policy.chat_limited():
+            policy.denied("普通群升级会改变会话 ID，请管理员先升级并授权新 ID。")
         # 普通群还没有 InputChannel，先解析已占用的用户名，避免白白升级。
         try:
             await client(functions.contacts.ResolveUsernameRequest(username=name))
@@ -91,10 +93,7 @@ async def set_username(client, chat: str, username: str, *, dry_run: bool = Fals
     if dry_run:
         current = None if upgraded else _editable_username(entity)
         if upgraded:
-            impact = (
-                "普通群将自动升级为超级群，群 ID 会改变。"
-                f"新 ID 通过权限检查后将设置公开用户名 @{name}。"
-            )
+            impact = f"普通群将升级为超级群并设置公开用户名 @{name}，群 ID 会改变。"
         elif current == name:
             impact = f"当前公开用户名已是 @{name}。"
         elif current:
@@ -112,15 +111,6 @@ async def set_username(client, chat: str, username: str, *, dry_run: bool = Fals
     previous = utils.get_peer_id(entity) if upgraded else None
     if upgraded:
         entity = await _upgrade_basic_chat(client, entity)
-        # 升级后的超级群有独立的带标记 ID，写入公开名前按新目标校验。
-        try:
-            await policy.check_chat(client, entity)
-        except TgError as exc:
-            raise TgError(
-                f"群组已升级，新 ID 为 {utils.get_peer_id(entity)}。未设置公开用户名。{exc}",
-                exc.hint,
-                kind="permission_denied",
-            ) from exc
     chat_id = utils.get_peer_id(entity)
     try:
         with suppress(errors.UsernameNotModifiedError):

@@ -34,21 +34,19 @@
 
 ~~~text
 请帮我在本机安装 https://github.com/moeacgx/telegram-agentcli 的 main 分支。
-按仓库说明用 uv 安装，保留已有配置。登录前先问我想用哪种 Telegram API。
-- 默认使用内置的 Telegram 官方客户端 API（API ID 6）。覆盖已有 API 配置前先问我。
-- 如果我选自定义，帮我打开 https://my.telegram.org/apps，等我申请完回来。已有凭据可跳过申请。
-  引导我在本机输入 API ID 和 API Hash，帮我把 TELEGRAM_API_ID 和 TELEGRAM_API_HASH
-  一起写入当前使用的配置文件。不要在聊天里显示密钥。
+按仓库说明用 uv 安装，保留已有配置。扫码前让我自己在临时登录页选择内置 API（默认 ID 6）或自定义 API。
+我可以从页面打开 https://my.telegram.org/apps 申请，再在页面成对填写 API ID 和 API Hash。
+如需代理，我会在页面填写并检查连接。密钥和代理凭据只在本机输入。
 按指南在本机设置 TG_MCP_TOKEN，启动 tg-mcp，优先用 Streamable HTTP 连接 http://127.0.0.1:8765/mcp。
 客户端通过 Bearer 使用同一令牌，令牌只保存在本机。默认只读，需要 MCP 网页登录时加 --scopes read,login。
 仅支持 stdio 时用 tg-mcp --transport stdio。只支持 Skill 时，安装仓库里的 telegram-agent 技能。
 用 tg accounts --json 查看账号。需要登录时，运行 tg login --web，把完整链接发给我。
-等我登录后，核对账号并给我一句可以直接试用的指令。
+等我登录后，用 tg doctor --all --json-v1 核对账号并给我一句可以直接试用的指令。
 ~~~
 
 ## 自己装也很快
 
-准备好 Python 3.10+ 和 [uv](https://docs.astral.sh/uv/)，在终端运行以下命令。
+使用随版本发布的 [Windows、Linux 和 macOS 独立安装包](docs/standalone.md)，解压后即可运行。也可以准备好 Python 3.10+ 和 [uv](https://docs.astral.sh/uv/)，在终端运行以下命令。
 
 ~~~bash
 git clone --branch main https://github.com/moeacgx/telegram-agentcli.git

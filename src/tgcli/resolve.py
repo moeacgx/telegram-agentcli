@@ -5,7 +5,7 @@ import json
 import re
 from pathlib import Path
 
-from . import config
+from . import config, policy
 from .output import TgError
 
 
@@ -44,6 +44,15 @@ def _direct_reference(value: str) -> bool:
 
 
 async def resolve_chat(client, spec: str, *, exact: bool = False):
+    entity = await _resolve_chat(client, spec, exact=exact)
+    if policy.restricted():
+        # 先固定别名或用户名指向的实体，再用同一个实体校验与执行。
+        entity = await client.get_input_entity(entity)
+        await policy.check_chat(client, entity)
+    return entity
+
+
+async def _resolve_chat(client, spec: str, *, exact: bool):
     """Resolve a chat reference to an entity accepted by telethon.
 
     Order: explicit @username (exact, before aliases) → alias file →

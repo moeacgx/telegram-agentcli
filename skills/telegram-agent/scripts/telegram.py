@@ -8,13 +8,24 @@ import sys
 import time
 
 
-def wait_for_page(tg, task_id):
+def problem(machine, message, code, **data):
+    if not machine:
+        sys.exit(message)
+    error = {"code": code, "message": message, "retryable": False, **data}
+    print(json.dumps({"version": 1, "status": "error", "error": error}, ensure_ascii=False))
+    return 1
+
+
+def wait_for_page(tg, task_id, machine=False):
     started = time.monotonic()
     deadline = started + 600
+    command = [tg, "--agent", "task-status", task_id]
+    if machine:
+        command.append("--json-v1")
     while (remaining := deadline - time.monotonic()) > 0:
         try:
             result = subprocess.run(
-                [tg, "task-status", task_id],
+                command,
                 stdout=subprocess.PIPE,
                 env={**os.environ, "PYTHONIOENCODING": "utf-8"},
                 encoding="utf-8",
@@ -24,15 +35,22 @@ def wait_for_page(tg, task_id):
         except subprocess.TimeoutExpired:
             break
         if result.returncode:
+            if result.stdout:
+                print(result.stdout, end="")
             return result.returncode
-        task = json.loads(result.stdout)
+        payload = json.loads(result.stdout)
+        task = payload["data"] if machine else payload
         if task.get("operation") == "login_batch":
             # 预留五分钟打开链接、三十分钟逐个授权和一分钟提交收尾。
             deadline = started + 2160
         if task["status"] not in {"pending", "processing"}:
-            print(json.dumps(task, ensure_ascii=False))
+            print(json.dumps(payload, ensure_ascii=False))
             return 0 if task["status"] == "completed" else 1
         time.sleep(2)
+    if machine:
+        return problem(
+            True, "等待超时，请用原任务编号核对结果。", "write_unknown", task_id=task_id
+        )
     print(json.dumps({
         "task_id": task_id,
         "status": "unknown",
@@ -42,13 +60,17 @@ def wait_for_page(tg, task_id):
 
 
 def main(args):
+    boundary = args.index("--") if "--" in args else len(args)
+    machine = "--json-v1" in args[:boundary]
+    args = [a for a in args[:boundary] if a != "--json-v1"] + args[boundary:]
     tg = shutil.which("tg")
     if not tg:
-        sys.exit("请先安装 telegram-agentcli，并确保 tg 在 PATH 中。")
+        return problem(machine, "请先安装 telegram-agentcli，确保能找到 tg。", "config_error")
     if args[:1] == ["wait"]:
         if len(args) != 2:
-            sys.exit("用法：telegram.py wait <任务编号>")
-        return wait_for_page(tg, args[1])
+            entry = "tg-skill" if getattr(sys, "frozen", False) else "telegram.py"
+            return problem(machine, f"用法：{entry} wait <任务编号>", "invalid_request")
+        return wait_for_page(tg, args[1], machine)
     # 与 tg 同时支持命令前、命令后的 --account。
     position = 0
     if args[:1] == ["--account"]:
@@ -64,7 +86,10 @@ def main(args):
         flags = {arg.split("=", 1)[0] for arg in args[position + 1 :]}
         if not modes[command].intersection(flags):
             args.insert(position + 1, "--web")
-    return subprocess.call([tg, *args])
+    options = ["--agent"]
+    if machine:
+        options.append("--json-v1")
+    return subprocess.call([tg, *options, *args])
 
 
 if __name__ == "__main__":

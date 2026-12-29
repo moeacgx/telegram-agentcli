@@ -87,5 +87,6 @@ MCP 对应参数为 `folder`、`link`、`title` 和字符串列表 `chats`，写
 
 所有写入均核对 `account` 和 `user_id`，按账号和 `request_id` 保存结果。预览可省略 `request_id`。
 写入成功返回 `task_id`，指定链接时同步结果包含 `invite_url` 和 `invite_url_unchanged`。
-服务端请求超时为 30 秒。超时或 `retryable: true` 时按原参数、原编号重试。
-若返回 `result_unknown`，先刷新列表核对创建结果。
+服务端请求超时为 30 秒。兼容旧字段 `code`，Agent 用 `error_code` 读取[统一错误分类](commands-zh.md#agent-结果格式)。
+`retryable: true` 时按原参数、原 `request_id` 重试，若有 `retry_after` 先等待指定秒数。
+超时或收到 `result_unknown`（`write_unknown`）时，先查原任务并刷新列表核对实际结果，避免重复创建。

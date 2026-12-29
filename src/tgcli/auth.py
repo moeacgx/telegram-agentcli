@@ -169,7 +169,9 @@ async def cmd_logout(args) -> None:
 
 
 async def cmd_accounts(args) -> None:
-    data = config.list_accounts()
+    from . import policy
+
+    data = policy.visible_accounts(config.list_accounts())
     if args.json:
         print(json_pp(data))
         return

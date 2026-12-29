@@ -2,42 +2,59 @@
 
 import argparse
 import asyncio
+import contextlib
+import io
+import json
 import sys
 
 from telethon import errors
 
 from . import (
     __version__,
+    agent_output,
     auth,
+    autoreply,
     chats,
     config,
     contacts,
     dialogs,
     discovery,
+    doctor,
     folder_links,
     groups,
     listen,
     management,
     media,
     messages,
+    policy,
+    queries,
     resolve,
 )
 from .output import TgError
 
 
-def build_parser() -> argparse.ArgumentParser:
+class _MachineParser(argparse.ArgumentParser):
+    def error(self, message):
+        # argparse 原文可能包含输入的敏感参数。
+        raise TgError("请检查命令及参数，使用 --help 查看用法。", code=2)
+
+
+def build_parser(*, machine=False) -> argparse.ArgumentParser:
     common = argparse.ArgumentParser(add_help=False)
     common.add_argument("--account", default=argparse.SUPPRESS, help="本次使用的账号名")
     common.add_argument(
         "--json", action="store_true", help="print raw tool output without line formatting"
     )
 
-    p = argparse.ArgumentParser(
+    parser = _MachineParser if machine else argparse.ArgumentParser
+    p = parser(
         prog="tg",
         description="telegram-agentcli · Telegram 命令行客户端",
         epilog='Tip: messages starting with "-" need "--", e.g. tg send me -- -hello',
     )
     p.add_argument("--version", action="version", version=f"tg {__version__}")
+    p.add_argument("--json-v1", action="store_true", help="使用版本化的 Agent 结果和错误格式")
+    p.add_argument("--agent", action="store_true", help="按 TG_AGENT_POLICY 检查本次调用")
     p.add_argument("--account", help="本次使用的账号名，省略时使用已选的默认账号")
     sub = p.add_subparsers(dest="cmd", required=True)
 
@@ -81,7 +98,19 @@ def build_parser() -> argparse.ArgumentParser:
     sp3 = sub.add_parser("accounts", parents=[common], help="List configured accounts")
     sp3.set_defaults(func=auth.cmd_accounts)
 
-    for mod in (messages, chats, media, dialogs, groups, contacts, discovery, listen):
+    for mod in (
+        messages,
+        chats,
+        media,
+        dialogs,
+        groups,
+        contacts,
+        discovery,
+        doctor,
+        queries,
+        listen,
+        autoreply,
+    ):
         mod.setup(sub, common)
 
     resolve.setup_alias(sub, common)
@@ -90,19 +119,81 @@ def build_parser() -> argparse.ArgumentParser:
     return p
 
 
-def main(argv=None) -> int:
-    args = build_parser().parse_args(argv)
-    try:
-        if args.cmd not in {"accounts", "use", "task-status", "task-cancel", "login-batch"}:
-            if args.cmd == "login" and args.replace_account and args.account is None:
-                raise TgError("替换身份时请用 --account 指明要替换的账号标签。")
-            if args.cmd == "chats" and args.account and "," in args.account:
-                return asyncio.run(chats.cmd_chats(args))
+def _execute(args) -> int:
+    access = policy.agent_action(args.cmd) if args.agent else contextlib.nullcontext()
+    with access:
+        multi = args.cmd in {"chats", "listen"} and args.account and "," in args.account
+        if args.cmd == "login" and args.replace_account and args.account is None:
+            raise TgError("替换身份时请用 --account 指明要替换的账号标签。")
+        if args.cmd == "transfer-owner" and args.web and policy.restricted():
+            policy.denied("受限 Agent 请使用转让预览，由本机管理员确认网页转让。")
+        if not multi and args.cmd not in {
+            "accounts",
+            "use",
+            "task-status",
+            "task-cancel",
+            "login-batch",
+            "doctor",
+        }:
             args.account = config.select_account(args.account)
             if not getattr(args, "json", False) and not getattr(args, "web", False):
                 print(f"账号　{args.account}", file=sys.stderr)
-        asyncio.run(args.func(args))
-        return 0
+        return asyncio.run(args.func(args)) or 0
+
+
+def _machine_result(args) -> int:
+    args.json = True
+    if args.cmd == "listen":
+        # 逐条发送，不能把长连接的输出缓存在内存中。
+        return _execute(args)
+    if args.cmd == "login" and not args.web:
+        raise TgError("机器模式请用 login --web。", code=2)
+    if args.cmd == "transfer-owner" and args.confirm and not args.twofa_stdin:
+        raise TgError("机器模式请使用 --web 或 --2fa-stdin。", code=2)
+    # 复用现有 JSON 输出。仅提供人类可读文本的命令保留其文本结果。
+    with contextlib.redirect_stdout(io.StringIO()) as output:
+        code = _execute(args)
+    raw = output.getvalue().strip()
+    try:
+        data = json.loads(raw)
+    except ValueError:
+        data = {"message": raw} if raw else []
+    result = agent_output.envelope(data, account=args.account)
+    print(json.dumps(result, ensure_ascii=False))
+    return code or int(result["status"] in {"partial", "error"})
+
+
+def _machine_main(argv) -> int:
+    args = None
+    try:
+        args = build_parser(machine=True).parse_args(argv)
+        return _machine_result(args)
+    except (KeyboardInterrupt, BrokenPipeError):
+        return 130
+    except Exception as exc:
+        write = args is not None and args.cmd in {
+            "send", "reply", "auto-reply", "edit", "del", "fwd", "schedule", "poll",
+            "sf", "voice", "sticker", "gif", "set-username", "set-private", "transfer-owner",
+            "folder-share", "folder-join", "folder-link-edit", "folder-link-revoke",
+        } and not getattr(args, "dry_run", False)
+        error = agent_output.classify(
+            exc, write=write, request_id=getattr(args, "request_id", None)
+        )
+        result = agent_output.failure(error, account=getattr(args, "account", None))
+        print(json.dumps(result, ensure_ascii=False))
+        return exc.code if isinstance(exc, TgError) else 1
+
+
+def main(argv=None) -> int:
+    argv = list(sys.argv[1:] if argv is None else argv)
+    # 全局标志也可放在子命令后，保留 -- 后原样发送的文本。
+    boundary = argv.index("--") if "--" in argv else len(argv)
+    if "--json-v1" in argv[:boundary]:
+        options = [arg for arg in argv[:boundary] if arg != "--json-v1"]
+        return _machine_main(["--json-v1", *options, *argv[boundary:]])
+    args = build_parser().parse_args(argv)
+    try:
+        return _execute(args)
     except TgError as e:
         print(f"tg: {e}", file=sys.stderr)
         if e.hint:

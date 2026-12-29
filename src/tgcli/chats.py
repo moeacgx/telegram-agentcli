@@ -5,7 +5,7 @@ from datetime import datetime
 
 from telethon import functions, types
 
-from . import config
+from . import agent_output, config, policy
 from .client import run_with_client
 from .output import TgError, fmt_message_row, json_pp
 from .resolve import resolve_chat
@@ -37,6 +37,8 @@ async def chat_rows(client, *, limit, query=None, unread_only=False, kind=None, 
     needle = query.lower() if query else ""
     rows = []
     for dialog in dialogs:
+        if not policy.chat_allowed(dialog.id):
+            continue
         category = kind_of(dialog)
         if kind and category != kind:
             continue
@@ -85,8 +87,8 @@ async def query_accounts(account, **options):
         try:
             return await account_chats(label, **options)
         except Exception as exc:
-            message = str(exc) if isinstance(exc, TgError) else type(exc).__name__
-            return {"ok": False, "account": label, "error": message}
+            detail = agent_output.classify(exc)
+            return {"ok": False, "account": label, "error": detail["message"], **detail}
 
     results = await asyncio.gather(*(fetch(label) for label in labels))
     return {"ok": all(row["ok"] for row in results), "results": results}
@@ -161,7 +163,7 @@ async def cmd_hist(args) -> None:
                 if len(collected) >= args.n:
                     break
         if not collected:
-            print("(no messages)")
+            print("[]" if args.json_v1 else "(no messages)")
             return
         if args.json:
             print(json_pp([m.to_dict() for m in collected]))
@@ -191,7 +193,7 @@ async def cmd_pinned(args) -> None:
         )
         msgs = getattr(res, "messages", [])
         if not msgs:
-            print("No pinned messages found in this chat.")
+            print("[]" if args.json_v1 else "No pinned messages found in this chat.")
             return
         print(json_pp([m.to_dict() for m in msgs]))
 
@@ -234,7 +236,7 @@ async def cmd_gsearch(args) -> None:
             )
             page -= 1
         if not results:
-            print("(no results)")
+            print("[]" if args.json_v1 else "(no results)")
             return
         print(json_pp([m.to_dict() for m in results]))
 

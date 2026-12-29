@@ -34,22 +34,20 @@ To install **telegram-agentcli**, copy this into an agent that can run commands 
 
 ~~~text
 Install the main branch of https://github.com/moeacgx/telegram-agentcli on this machine.
-Install with uv as documented. Preserve my configuration and ask before replacing existing API credentials.
-Before sign-in, ask whether I want to use my own Telegram API credentials.
-- No (default) — Use the built-in credentials for Telegram's official client (API ID 6).
-- Yes — If I need credentials, open https://my.telegram.org/apps and wait for me to return.
-  Help me enter TELEGRAM_API_ID and TELEGRAM_API_HASH locally and save both in the active config file.
-  Keep the API hash out of chat.
+Install with uv as documented. Preserve my configuration. Before signing in, let me choose the built-in API
+(default ID 6) or a custom API in the temporary sign-in page. I can apply at https://my.telegram.org/apps
+from that page and enter both API ID and API hash there. I can also configure and check a proxy.
+Keep credentials local and out of chat.
 Follow the guide to set TG_MCP_TOKEN locally and start tg-mcp over Streamable HTTP at http://127.0.0.1:8765/mcp.
 Use the same Bearer token in the client and keep it local. Start with read access and add --scopes read,login for web sign-in through MCP.
 For stdio-only clients use tg-mcp --transport stdio. For Skill-only clients install the telegram-agent Skill.
 Run tg accounts --json. If I need to sign in, run tg login --web and send me the full URL.
-I'll use the QR code or phone option in my browser. Verify the account and give me one prompt to try.
+I'll sign in in my browser. Run tg doctor --all --json-v1 and give me one prompt to try.
 ~~~
 
 ## Install it yourself
 
-With Python 3.10+ and [uv](https://docs.astral.sh/uv/) installed, run these commands.
+For Windows, Linux and macOS, see the [standalone packages and checksums](docs/standalone.md) included with releases. To install from source with Python 3.10+ and [uv](https://docs.astral.sh/uv/), run these commands.
 
 ~~~bash
 git clone --branch main https://github.com/moeacgx/telegram-agentcli.git
