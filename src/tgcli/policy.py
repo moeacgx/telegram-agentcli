@@ -153,7 +153,13 @@ def visible_accounts(data: dict) -> dict:
         if not rule or action not in rule["actions"]:
             continue
         if row.get("user_id") not in (None, rule["user_id"]):
-            row = {"account": row["account"], "error": "账号实际身份与授权不符。"}
+            row = {
+                "account": row["account"],
+                "ok": False,
+                "error": "账号实际身份与授权不符。",
+                "code": "permission_denied",
+                "retryable": False,
+            }
         rows.append(row)
     labels = {row["account"] for row in rows}
     current = data["current"] if data["current"] in labels else None

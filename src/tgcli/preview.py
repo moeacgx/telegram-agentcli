@@ -31,7 +31,7 @@ def chat_info(entity) -> dict:
 async def preview_info(client, entity, action: str) -> dict:
     me = await client.get_me()
     if me is None:
-        raise TgError("无法确认当前账号的 Telegram 身份，请重新登录。")
+        raise TgError("无法确认当前账号的 Telegram 身份，请重新登录。", kind="session_expired")
     # 发送入口传入已固定的 InputPeer，管理入口已经取得完整实体。
     if isinstance(entity, types.InputPeerSelf):
         entity = me

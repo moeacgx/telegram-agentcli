@@ -7,6 +7,7 @@ from typing import NamedTuple
 
 from telethon import errors, functions, types, utils
 
+from . import policy
 from .output import TgError
 
 _DIALOGS = 100
@@ -94,10 +95,10 @@ async def _check_boundary(client, window):
 
 
 async def _dialogs(client, page, cursor, groups, unread):
-    from . import policy
-
     window, positions = _position(cursor.position)
     if positions:
+        if any(not policy.chat_allowed(chat_id) for chat_id in positions):
+            raise TgError("跨会话查询的游标无效或已过期，请移除游标重新查询。")
         # StringSession 不保留会话实体。续查时重新取得输入实体，不把 access_hash 写入游标。
         dialogs, _ = await _read_dialogs(client, window.start, _DIALOGS * 2)
         by_id = {d.id: d for d in dialogs}
@@ -189,8 +190,6 @@ async def _batch(client, page, dialog, offset, command, unread):
 
 
 async def _replies(client, dialog, batch, me_id, offset):
-    from . import policy
-
     # 消息 ID 只在对应会话内有意义，跨会话引用必须连同目标会话一起核对。
     targets = defaultdict(set)
     references = {}
@@ -249,7 +248,7 @@ async def inbox(client, page, command, *, groups, unread=False) -> dict:
     if command == "replies":
         me = await client.get_me()
         if not me:
-            raise TgError("无法确认当前账号的用户 ID。")
+            raise TgError("无法确认当前账号的用户 ID。", kind="session_expired")
         me_id = me.id
     cursor = page.cursor(command, groups, unread, me_id)
     window, pending = await _dialogs(client, page, cursor, groups, unread)

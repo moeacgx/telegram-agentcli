@@ -51,7 +51,7 @@ async def resolve_chat(client, spec: str, *, exact: bool = False):
         entity = await client.get_input_entity(expected)
         if await client.get_peer_id(entity) != expected:
             raise TgError("解析出的会话与指定的会话 ID 不符，请核对完整 ID。")
-    elif policy.needs_chat_id():
+    elif exact or policy.needs_chat_id():
         # 先固定别名或用户名指向的实体，再用同一个实体校验与执行。
         entity = await client.get_input_entity(entity)
     await policy.check_chat(client, entity)

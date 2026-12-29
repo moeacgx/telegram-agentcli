@@ -123,10 +123,7 @@ class _Page:
 
 
 async def _peer(client, chat):
-    from . import policy
-
     entity = await client.get_input_entity(await resolve_chat(client, chat))
-    await policy.check_chat(client, entity)
     return entity, await client.get_peer_id(entity)
 
 
@@ -183,7 +180,10 @@ async def _search(client, page, *, chat, query, sender):
         if matched:
             rows.append(page.row(msg))
     return page.result(
-        rows, next_cursor, chat_id=chat_id, scan_limited=bool(next_cursor and len(rows) < page.limit)
+        rows,
+        next_cursor,
+        chat_id=chat_id,
+        scan_limited=bool(next_cursor and len(rows) < page.limit),
     )
 
 
@@ -323,11 +323,7 @@ def setup(sub, common=None) -> None:
 def register_mcp(mcp, require_scope) -> None:
     async def read(*args, **kwargs):
         require_scope("read")
-        # CLI 安装无需 MCP，只有实际调用工具时才加载服务端错误处理。
-        from .mcp_server import _guard
-
-        with _guard():
-            return await _run(*args, **kwargs)
+        return await _run(*args, **kwargs)
 
     @mcp.tool()
     async def telegram_mentions(

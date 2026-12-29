@@ -5,7 +5,7 @@ from datetime import datetime
 
 from telethon import functions, types
 
-from . import agent_output, config, policy
+from . import agent_output, config, policy, queries
 from .client import run_with_client
 from .output import TgError, fmt_message_row, json_pp, mark_write
 from .resolve import resolve_chat
@@ -201,8 +201,6 @@ async def cmd_pinned(args) -> None:
 
 
 async def cmd_search(args) -> None:
-    from . import policy, queries
-
     # 旧版 --json 的消费者直接遍历 Telethon 原始消息数组。
     filters = ("sender", "since", "until", "cursor")
     legacy_json = args.json and not getattr(args, "json_v1", False)
@@ -213,7 +211,6 @@ async def cmd_search(args) -> None:
         raise TgError("limit 必须是正整数。")
     async with run_with_client(args) as client:
         entity = await resolve_chat(client, args.chat)
-        await policy.check_chat(client, entity)
         msgs = await client.get_messages(entity, search=args.query, limit=args.n)
         if not msgs:
             print("(no matches)")
@@ -484,13 +481,11 @@ def setup(subparsers, common=None) -> None:
     sp.add_argument("chat")
     sp.set_defaults(func=cmd_pinned)
 
-    from .queries import add_page_args
-
     sp = subparsers.add_parser("search", parents=parents, help="按关键词、发件人和时间搜索消息")
     sp.add_argument("chat")
     sp.add_argument("query")
     sp.add_argument("--sender", help="发件人 ID 或用户名（可带 @）")
-    add_page_args(sp)
+    queries.add_page_args(sp)
     sp.set_defaults(func=cmd_search)
 
     sp = subparsers.add_parser("gsearch", parents=parents, help="Global search across public chats")
