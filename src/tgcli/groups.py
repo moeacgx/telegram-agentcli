@@ -7,6 +7,7 @@ from datetime import datetime, timedelta, timezone
 
 from telethon import functions, types
 
+from . import agent_output
 from .client import run_with_client
 from .output import TgError, json_pp, mark_write
 from .resolve import resolve_chat
@@ -109,23 +110,58 @@ async def cmd_invite(args) -> None:
     async with run_with_client(args) as client:
         peer = await _peer(client, args.chat)
         kind = _require_group(peer)
-        n = 0
+        # 先解析为实际用户，再按 Telegram 返回的缺席用户 ID 对照结果。
+        members = {}
+        for user in args.users:
+            member = await client.get_input_entity(user)
+            user_id = await client.get_peer_id(member)
+            if user_id <= 0:
+                raise TgError("请选择要邀请的用户。")
+            members[user_id] = member
+
+        results = []
         mark_write()
         if kind == "channel":
-            res = await client(functions.channels.InviteToChannelRequest(peer, args.users))
-            missing = getattr(res, "missing_invitees", []) or []
-            n = len(args.users) - len(missing)
-            if missing:
-                print(f"warning: {len(missing)} user(s) could not be invited (privacy settings)")
+            response = await client(
+                functions.channels.InviteToChannelRequest(peer, list(members.values()))
+            )
+            missing = {entry.user_id for entry in response.missing_invitees}
+            results = [_invite_result(uid, uid not in missing) for uid in members]
         else:
-            for u in args.users:
-                await client(
-                    functions.messages.AddChatUserRequest(
-                        chat_id=peer.chat_id, user_id=u, fwd_limit=0
+            for uid, member in members.items():
+                try:
+                    response = await client(
+                        functions.messages.AddChatUserRequest(
+                            chat_id=peer.chat_id, user_id=member, fwd_limit=0
+                        )
                     )
-                )
-                n += 1
+                except Exception as exc:
+                    if not args.json_v1:
+                        raise
+                    error = agent_output.classify(exc, write=True)
+                    results.append({"user_id": uid, "ok": False, "error": error})
+                    # 批量操作遇到异常时停止，保留已成功项，后续用户留给调用方决定。
+                    break
+                results.append(_invite_result(uid, not response.missing_invitees))
+        n = sum(row["ok"] for row in results)
+        if args.json_v1:
+            pending = list(members)[len(results) :]
+            print(json_pp({"invited": n, "results": results, "not_attempted": pending}))
+            return
+        if n < len(results):
+            print(f"有 {len(results) - n} 位用户因限制未能加入。")
         print(f"Invited {n} user(s)")
+
+
+def _invite_result(user_id, invited):
+    result = {"user_id": user_id, "ok": invited}
+    if not invited:
+        result["error"] = {
+            "code": "permission_denied",
+            "message": "受邀请权限或用户隐私设置限制。",
+            "retryable": False,
+        }
+    return result
 
 
 async def cmd_kick(args) -> None:

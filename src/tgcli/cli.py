@@ -143,6 +143,16 @@ def _execute(args) -> int:
         return asyncio.run(args.func(args)) or 0
 
 
+def _output_account(args) -> str | None:
+    # 只回传通过校验的账号标签。多账号调用在每条结果中单独标明账号。
+    if args is None or args.account is None or "," in args.account:
+        return None
+    try:
+        return config.normalize_account(args.account)
+    except TgError:
+        return None
+
+
 def _machine_result(args) -> int:
     args.json = True
     if args.cmd == "listen":
@@ -160,7 +170,7 @@ def _machine_result(args) -> int:
         data = json.loads(raw)
     except ValueError:
         data = {"message": raw} if raw else []
-    result = agent_output.envelope(data, account=args.account)
+    result = agent_output.envelope(data, account=_output_account(args))
     print(json.dumps(result, ensure_ascii=False))
     return code or int(result["status"] in {"partial", "error"})
 
@@ -177,7 +187,7 @@ def _machine_main(argv) -> int:
         error = agent_output.classify(
             exc, write=write.started, request_id=getattr(args, "request_id", None)
         )
-        result = agent_output.failure(error, account=getattr(args, "account", None))
+        result = agent_output.failure(error, account=_output_account(args))
         print(json.dumps(result, ensure_ascii=False))
         return exc.code if isinstance(exc, TgError) else 1
 

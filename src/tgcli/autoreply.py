@@ -2,6 +2,7 @@
 
 from telethon import errors, types, utils
 
+from .agent_output import classify
 from .autoreply_state import (
     CHAT_MODES,
     DEFAULT_LIMITS,
@@ -12,7 +13,7 @@ from .autoreply_state import (
     unknown,
 )
 from .client import run_with_client
-from .output import TgError, json_pp, mark_write
+from .output import TgError, json_pp
 from .resolve import resolve_chat
 
 
@@ -116,10 +117,7 @@ async def _check_messages(client, peer, chat_id, message_id, me):
 
 
 async def _send(client, peer, chat_id, message_id, text, submission):
-    from .agent_output import classify
-
     slow_mode = False
-    mark_write()
     try:
         sent = await client.send_message(
             peer, text, reply_to=message_id, parse_mode=None, link_preview=False

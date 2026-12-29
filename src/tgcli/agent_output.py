@@ -26,13 +26,14 @@ _MESSAGES = {
     "telegram_error": "Telegram 拒绝了操作，请核对目标和权限。",
     "internal_error": "处理请求时发生异常，请核对任务状态后再操作。",
     "request_conflict": "该请求号已用于其他参数，请核对原请求。",
+    "sync_conflict": "文件夹状态已变化，请按原编号和参数重试。",
     "write_unknown": (
         "写入结果未知，请先核对任务和 Telegram 实际状态。"
         "如需重试，请沿用原请求号（request_id）和原参数。"
     ),
 }
 _UNCERTAIN = {"timeout", "network_error", "server_error", "internal_error"}
-_RETRYABLE = {"rate_limited", "timeout", "network_error", "server_error"}
+_RETRYABLE = {"rate_limited", "timeout", "network_error", "server_error", "sync_conflict"}
 
 
 def _kind(exc):
@@ -53,8 +54,14 @@ def _kind(exc):
             PermissionError,
             errors.ForbiddenError,
             errors.ChatAdminRequiredError,
+            errors.ChatRestrictedError,
+            errors.ChatForwardsRestrictedError,
+            errors.ChatSendInlineForbiddenError,
+            errors.ChannelBannedError,
             errors.ChannelPrivateError,
             errors.UserBannedInChannelError,
+            errors.UserBlockedError,
+            errors.UserIsBlockedError,
         ),
     ):
         return "permission_denied"
@@ -100,7 +107,7 @@ def _error(code, *, retry_after=None, request_id=None):
         result["retry_after"] = retry_after
         if code == "rate_limited":
             result["message"] = f"Telegram 已限流，请等待 {retry_after} 秒后重试。"
-    if isinstance(request_id, str):
+    if isinstance(request_id, str) and not _PRIVATE_TEXT.search(request_id):
         result["request_id"] = request_id
     return result
 
@@ -126,8 +133,6 @@ def _safe_error(error):
         retry_after=error.get("retry_after"),
         request_id=error.get("request_id"),
     )
-    if "message" not in error:
-        result.pop("message")
     structured = _is_code(error.get("code")) and type(error.get("retryable")) is bool
     if structured and result["code"] != "write_unknown":
         result["retryable"] = error["retryable"]
@@ -151,7 +156,29 @@ _TASK_MESSAGES = {
     "skipped": "该项已跳过。",
 }
 _FAILED = {*_TASK_MESSAGES, *_MESSAGES, "error", "canceled", "denied", "rejected"}
-_COLLECTIONS = ("results", "accounts", "items", "messages", "chats", "users", "admins", "folders", "links")
+_COLLECTIONS = (
+    "results",
+    "accounts",
+    "items",
+    "messages",
+    "chats",
+    "users",
+    "admins",
+    "folders",
+    "links",
+)
+
+
+def task_failure(state: str) -> dict | None:
+    """旧任务和读取时推断的终态没有原始异常，按任务状态补齐公开错误。"""
+    if state not in _TASK_MESSAGES:
+        return None
+    codes = {"unknown": "write_unknown", "not_logged_in": "no_session"}
+    return {
+        "code": codes.get(state, f"task_{state}"),
+        "message": _TASK_MESSAGES[state],
+        "retryable": False,
+    }
 
 
 def _state(data):
@@ -202,25 +229,89 @@ def _status(data):
 
 
 _PRIVATE_KEYS = {
-    "session", "sessions", "sessionkey", "sessiondata", "sessionfile", "sessionpath",
-    "auth", "authorization", "credentials", "proxy", "proxyauthorization", "telegramproxy",
-    "httpproxy", "httpsproxy", "proxyauth", "proxypass", "pwd",
-    "otp", "2fa", "2facode", "twofa", "twofactor", "twofactorcode", "twofactorauth", "logincode",
-    "verificationcode", "phonecode", "phonecodehash", "qr", "qrcode", "browser",
-    "traceback", "stacktrace", "exception", "rawerror", "rawinput", "input", "hint",
-    "errormessage", "debug", "raw", "loginlink", "authcode", "smscode", "vcard",
-    "令牌", "手机号", "电话号码", "密码", "验证码", "代理凭据",
+    "session",
+    "sessions",
+    "sessionkey",
+    "sessiondata",
+    "sessionfile",
+    "sessionpath",
+    "auth",
+    "authorization",
+    "credentials",
+    "proxy",
+    "proxyauthorization",
+    "telegramproxy",
+    "httpproxy",
+    "httpsproxy",
+    "proxyauth",
+    "proxypass",
+    "pwd",
+    "otp",
+    "2fa",
+    "2facode",
+    "twofa",
+    "twofactor",
+    "twofactorcode",
+    "twofactorauth",
+    "logincode",
+    "verificationcode",
+    "phonecode",
+    "phonecodehash",
+    "qr",
+    "qrcode",
+    "browser",
+    "traceback",
+    "stacktrace",
+    "exception",
+    "rawerror",
+    "rawinput",
+    "input",
+    "hint",
+    "errormessage",
+    "debug",
+    "raw",
+    "loginlink",
+    "authcode",
+    "smscode",
+    "vcard",
+    "令牌",
+    "手机号",
+    "电话号码",
+    "密码",
+    "验证码",
+    "代理凭据",
 }
 _PRIVATE_SUFFIXES = (
-    "sessionstring", "stringsession", "telegramsession", "tgsession", "authkey", "accesshash",
-    "apihash", "apiid", "apikey", "proxyuri", "proxycredentials", "proxylogin",
-    "token", "password", "passphrase", "secret", "cookie", "ticket", "phone", "phonenumber",
-    "proxyurl", "proxyusername", "proxyuser", "loginurl",
+    "sessionstring",
+    "stringsession",
+    "telegramsession",
+    "tgsession",
+    "authkey",
+    "accesshash",
+    "apihash",
+    "apiid",
+    "apikey",
+    "proxyuri",
+    "proxycredentials",
+    "proxylogin",
+    "token",
+    "password",
+    "passphrase",
+    "secret",
+    "cookie",
+    "ticket",
+    "phone",
+    "phonenumber",
+    "proxyurl",
+    "proxyusername",
+    "proxyuser",
+    "loginurl",
 )
 _ADMIN_LINK = re.compile(r"https?://[^/@?#\s]+/#[A-Za-z0-9_-]+", re.IGNORECASE)
 _PRIVATE_TEXT = re.compile(
     r"tg://login\b|https?://[^/\s]+/#|(?:https?|socks\d*)://[^/\s]+@|bearer\s+\S+"
-    r"|(?:token|session|api[_-]?hash|access[_-]?hash|password|secret|phone|2fa)\s*[:=]"
+    r"|(?:token|session|api[_-]?(?:hash|id)|access[_-]?hash|password|secret|phone|2fa)"
+    r"[\"']?\s*[:=]"
     r"|\+\d{8,15}\b",
     re.IGNORECASE,
 )

@@ -151,7 +151,8 @@ def _private_error(error: Exception, message: str, hint: str) -> TgError:
     if isinstance(error, _ADMIN_ERRORS):
         return TgError(message, hint, kind="permission_denied")
     if isinstance(error, errors.FloodError):
-        return TgError(message, hint, kind="rate_limited", retry_after=getattr(error, "seconds", None))
+        seconds = getattr(error, "seconds", None)
+        return TgError(message, hint, kind="rate_limited", retry_after=seconds)
     return TgError(message, hint, kind="write_unknown")
 
 

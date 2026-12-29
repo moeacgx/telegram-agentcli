@@ -80,7 +80,6 @@ async def cmd_send(args) -> None:
                 print(f"格式　{info['parse_mode'] or '纯文本'}")
                 print(f"原文　{info['text']!r}")
             return
-        mark_write()
         msg = await client.send_message(entity, text, reply_to=reply_to, parse_mode=args.parse_mode)
         if args.json:
             result = {"ok": True, "action": args.cmd, "chat_id": msg.chat_id, "message_id": msg.id}
@@ -93,7 +92,6 @@ async def cmd_send(args) -> None:
 async def cmd_edit(args) -> None:
     async with run_with_client(args) as client:
         entity = await resolve_chat(client, args.chat, exact=True)
-        mark_write()
         await client.edit_message(entity, args.msg_id, args.new_text)
         print("Message edited")
 
@@ -112,7 +110,19 @@ async def cmd_fwd(args) -> None:
         to_entity = await resolve_chat(client, args.to, exact=True)
         mark_write()
         sent = await client.forward_messages(to_entity, args.msg_ids, from_peer=from_entity)
-        print(f"Forwarded {len(sent)} message(s)")
+        if args.json_v1:
+            results = []
+            for index, source_id in enumerate(args.msg_ids):
+                item = sent[index] if index < len(sent) else None
+                row = {"source_message_id": source_id, "ok": item is not None}
+                if item is None:
+                    row["error"] = {"code": "write_unknown", "retryable": False}
+                else:
+                    row["message_id"] = item.id
+                results.append(row)
+            print(json_pp({"results": results}))
+            return
+        print(f"Forwarded {sum(msg is not None for msg in sent)} message(s)")
 
 
 async def cmd_poll(args) -> None:
@@ -148,7 +158,6 @@ async def cmd_schedule(args) -> None:
         raise TgError("schedule time must be in the future")
     async with run_with_client(args) as client:
         entity = await resolve_chat(client, args.chat, exact=True)
-        mark_write()
         msg = await client.send_message(entity, " ".join(args.text), schedule=when)
         print(f"Scheduled (id: {msg.id}) for {fmt_date(when)}")
 
@@ -306,7 +315,8 @@ async def cmd_buttons(args) -> None:
         msg = await client.get_messages(entity, ids=args.msg_id)
         rows = getattr(msg, "buttons", None)
         if args.json_v1:
-            print(json_pp([{"index": i, "text": b.text} for i, b in enumerate(_flat_buttons(msg))]))
+            buttons = [{"index": i, "text": b.text} for i, b in enumerate(_flat_buttons(msg))]
+            print(json_pp(buttons))
             return
         if not rows:
             raise TgError(f"message {args.msg_id} has no inline buttons")

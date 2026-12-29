@@ -338,7 +338,16 @@ def list_accounts() -> dict:
             record = _record(label, settings)
         except (TgError, OSError) as exc:
             message = str(exc) if isinstance(exc, TgError) else "无法读取会话文件，请检查文件权限。"
-            rows.append({"account": label, "current": label == current, "error": message})
+            rows.append(
+                {
+                    "account": label,
+                    "current": label == current,
+                    "ok": False,
+                    "error": message,
+                    "code": "local_error",
+                    "retryable": False,
+                }
+            )
             continue
         if record.get("session"):
             rows.append(

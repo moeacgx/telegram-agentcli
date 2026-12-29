@@ -7,16 +7,34 @@ import os
 import struct
 from collections.abc import AsyncIterator
 
-from telethon import TelegramClient
+from telethon import TelegramClient, functions
 from telethon.sessions import StringSession
 
 from . import config, policy
-from .output import TgError
+from .output import TgError, mark_write
 
 # 连接失败可能带出代理地址或鉴权信息，交由各入口输出脱敏诊断。
 _CLIENT_LOG = logging.getLogger(__name__ + ".transport")
 _CLIENT_LOG.addHandler(logging.NullHandler())
 _CLIENT_LOG.propagate = False
+
+
+class _TelegramClient(TelegramClient):
+    # SDK 的登录和格式化消息接口会先读取身份、验证参数或提及对象。
+    # 在它们调用实际写入 RPC 时再标记，预读超时可安全重试。
+    _SUBMISSIONS = (
+        functions.auth.SendCodeRequest,
+        functions.auth.ResendCodeRequest,
+        functions.auth.SignInRequest,
+        functions.auth.CheckPasswordRequest,
+        functions.messages.SendMessageRequest,
+        functions.messages.EditMessageRequest,
+    )
+
+    async def __call__(self, request, *args, **kwargs):
+        if isinstance(request, self._SUBMISSIONS):
+            mark_write()
+        return await super().__call__(request, *args, **kwargs)
 
 
 def build_client(
@@ -38,7 +56,7 @@ def build_client(
     ):
         if os.environ.get(env):
             kwargs[kw] = os.environ[env]
-    return TelegramClient(session, api_id, api_hash, **kwargs, **options)
+    return _TelegramClient(session, api_id, api_hash, **kwargs, **options)
 
 
 async def _connect(client, rule) -> None:

@@ -32,7 +32,7 @@ from . import (
 from .chats import account_chats, query_accounts
 from .client import run_with_client
 from .http_common import header_authorized, port_arg
-from .output import TgError, mark_write, track_writes
+from .output import TgError, track_writes
 from .resolve import resolve_chat
 
 _HTTP_HOST = "127.0.0.1"
@@ -102,8 +102,11 @@ class TelegramMCP(FastMCP):
     async def call_tool(self, name, arguments):
         # 包含 SDK 的参数校验，避免把校验错误中的原始输入发给客户端。
         try:
-            reply = name == "telegram_send" and (arguments or {}).get("reply_to") is not None
-            with policy.agent_action("reply" if reply else name):
+            # telegram_send 要在 SDK 完成参数转换后，按实际的 reply_to 区分动作。
+            action = (
+                contextlib.nullcontext() if name == "telegram_send" else policy.agent_action(name)
+            )
+            with action:
                 result = await super().call_tool(name, arguments)
         except Exception as exc:
             if isinstance(exc, ToolError) and exc.__cause__ is not None:
@@ -433,12 +436,12 @@ async def telegram_send(
             entity = await resolve_chat(client, chat, exact=True)
             if dry_run:
                 return await messages.preview_send(client, entity, text, reply_to, parse_mode)
-            mark_write()
             msg = await client.send_message(entity, text, reply_to=reply_to, parse_mode=parse_mode)
             return {"ok": True, "chat": chat, "message_id": msg.id, "request_id": rid}
 
     params = {"chat": chat, "text": text, "reply_to": reply_to, "parse_mode": parse_mode}
-    return await _idempotent(account, rid, "telegram_send", params, _do, dry_run=dry_run)
+    with policy.agent_action("reply" if reply_to is not None else "send"):
+        return await _idempotent(account, rid, "telegram_send", params, _do, dry_run=dry_run)
 
 
 @mcp.tool()
@@ -617,6 +620,7 @@ async def telegram_set_username(
     _required(chat, "chat")
     if not isinstance(username, str):
         raise ValueError("username 必须是字符串")
+
     async def _do(label, session) -> dict[str, Any]:
         async with run_with_client(None, account=label, session=session) as client:
             return await management.set_username(client, chat, username, dry_run=dry_run)
@@ -637,6 +641,7 @@ async def telegram_set_private(
     """将群组或频道设为私密。需 admin。dry_run 只预览，提交需 request_id。"""
     _require_scope("admin")
     _required(chat, "chat")
+
     async def _do(label, session) -> dict[str, Any]:
         async with run_with_client(None, account=label, session=session) as client:
             return await management.set_private(client, chat, dry_run=dry_run)
