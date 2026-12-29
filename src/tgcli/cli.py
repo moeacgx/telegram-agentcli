@@ -30,7 +30,7 @@ from . import (
     queries,
     resolve,
 )
-from .output import TgError
+from .output import TgError, track_writes
 
 
 class _MachineParser(argparse.ArgumentParser):
@@ -135,7 +135,9 @@ def _execute(args) -> int:
             "login-batch",
             "doctor",
         }:
-            args.account = config.select_account(args.account)
+            label = config.select_account(args.account)
+            policy.check_account(label)
+            args.account = label
             if not getattr(args, "json", False) and not getattr(args, "web", False):
                 print(f"账号　{args.account}", file=sys.stderr)
         return asyncio.run(args.func(args)) or 0
@@ -166,18 +168,14 @@ def _machine_result(args) -> int:
 def _machine_main(argv) -> int:
     args = None
     try:
-        args = build_parser(machine=True).parse_args(argv)
-        return _machine_result(args)
+        with track_writes() as write:
+            args = build_parser(machine=True).parse_args(argv)
+            return _machine_result(args)
     except (KeyboardInterrupt, BrokenPipeError):
         return 130
     except Exception as exc:
-        write = args is not None and args.cmd in {
-            "send", "reply", "auto-reply", "edit", "del", "fwd", "schedule", "poll",
-            "sf", "voice", "sticker", "gif", "set-username", "set-private", "transfer-owner",
-            "folder-share", "folder-join", "folder-link-edit", "folder-link-revoke",
-        } and not getattr(args, "dry_run", False)
         error = agent_output.classify(
-            exc, write=write, request_id=getattr(args, "request_id", None)
+            exc, write=write.started, request_id=getattr(args, "request_id", None)
         )
         result = agent_output.failure(error, account=getattr(args, "account", None))
         print(json.dumps(result, ensure_ascii=False))
@@ -188,6 +186,10 @@ def main(argv=None) -> int:
     argv = list(sys.argv[1:] if argv is None else argv)
     # 全局标志也可放在子命令后，保留 -- 后原样发送的文本。
     boundary = argv.index("--") if "--" in argv else len(argv)
+    if "--json-v1" in argv[:boundary] or "--json" in argv[:boundary]:
+        # Windows 默认管道编码可能无法表示消息中的表情，机器输出统一使用 UTF-8。
+        if hasattr(sys.stdout, "reconfigure"):
+            sys.stdout.reconfigure(encoding="utf-8")
     if "--json-v1" in argv[:boundary]:
         options = [arg for arg in argv[:boundary] if arg != "--json-v1"]
         return _machine_main(["--json-v1", *options, *argv[boundary:]])
@@ -225,16 +227,16 @@ def main(argv=None) -> int:
     except errors.RPCError as e:
         print(f"tg: Telegram API error: {e}", file=sys.stderr)
         return 1
-    except (OSError, ConnectionError) as e:
-        print(f"tg: cannot reach Telegram: {e}", file=sys.stderr)
+    except (KeyboardInterrupt, BrokenPipeError):
+        return 130
+    except OSError:
+        print("tg: 无法连接 Telegram，请检查本机网络与代理配置。", file=sys.stderr)
         print(
             "hint: check that the proxy is up (e.g. Clash 127.0.0.1:7890) "
             "and TELEGRAM_PROXY_* in .env",
             file=sys.stderr,
         )
         return 2
-    except (KeyboardInterrupt, BrokenPipeError):
-        return 130
 
 
 if __name__ == "__main__":

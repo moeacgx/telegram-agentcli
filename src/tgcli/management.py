@@ -10,7 +10,7 @@ from telethon import password as pwd_mod
 
 from . import policy
 from .client import run_with_client
-from .output import RetryableInputError, TgError, json_pp
+from .output import RetryableInputError, TgError, json_pp, mark_write
 from .preview import chat_info, format_user, preview_info, print_preview, user_info
 
 _USERNAME_RE = re.compile(r"[A-Za-z][A-Za-z0-9_]{3,30}[A-Za-z0-9]")
@@ -109,6 +109,7 @@ async def set_username(client, chat: str, username: str, *, dry_run: bool = Fals
             "impact": impact,
         }
     previous = utils.get_peer_id(entity) if upgraded else None
+    mark_write()
     if upgraded:
         entity = await _upgrade_basic_chat(client, entity)
     chat_id = utils.get_peer_id(entity)
@@ -118,7 +119,7 @@ async def set_username(client, chat: str, username: str, *, dry_run: bool = Fals
         fresh = await client.get_entity(entity)
         actual = _editable_username(fresh)
         if not actual or actual.lower() != name.lower():
-            raise TgError("Telegram 尚未确认新的用户名。")
+            raise TgError("Telegram 尚未确认新的用户名。", kind="write_unknown")
     except _ADMIN_ERRORS as exc:
         target = f"群组已升级，新 ID 为 {chat_id}。" if upgraded else f"会话 {chat_id}："
         raise TgError(
@@ -131,6 +132,7 @@ async def set_username(client, chat: str, username: str, *, dry_run: bool = Fals
         raise TgError(
             f"群组已升级，新 ID 为 {chat_id}。公开用户名设置结果待核实（{type(exc).__name__}）。",
             f"核对后用 tg --account {client.tg_account} set-username {chat_id} {name} 重试。",
+            kind="write_unknown",
         ) from exc
     return {
         **chat_info(fresh),
@@ -148,7 +150,9 @@ def _private_error(error: Exception, message: str, hint: str) -> TgError:
     # 保留部分成功的回读信息，同时让调用方能识别 Telegram 拒绝管理操作的情形。
     if isinstance(error, _ADMIN_ERRORS):
         return TgError(message, hint, kind="permission_denied")
-    return TgError(message, hint)
+    if isinstance(error, errors.FloodError):
+        return TgError(message, hint, kind="rate_limited", retry_after=getattr(error, "seconds", None))
+    return TgError(message, hint, kind="write_unknown")
 
 
 async def set_private(client, chat: str, *, dry_run: bool = False) -> dict:
@@ -183,6 +187,7 @@ async def set_private(client, chat: str, *, dry_run: bool = False) -> dict:
         return result
     chat_id = result["chat_id"]
     error = None
+    mark_write()
     try:
         if main:
             await client(functions.channels.UpdateUsernameRequest(entity, ""))
@@ -250,6 +255,7 @@ async def _recipient(client, entity, spec):
         raise TgError("请使用接收人的数字 ID 或准确的 @用户名。")
     if not isinstance(user, types.User) or user.bot or user.deleted or user.is_self:
         raise TgError("请选择另一位有效的个人账号。")
+    policy.pin_target("recipient", user.id)
     try:
         permissions = await client.get_permissions(entity, user)
     except errors.UserNotParticipantError:
@@ -278,17 +284,22 @@ async def prepare_transfer(client, chat: str, user: str) -> tuple[dict, object, 
 
 async def transfer(client, chat_entity, user_entity, secret: str) -> dict:
     if not secret:
-        raise TgError("请提供 Telegram 两步验证密码。")
+        raise TgError("请提供 Telegram 两步验证密码。", kind="auth_required")
     pwd_info = await client(functions.account.GetPasswordRequest())
     if not pwd_info.has_password:
         raise TgError("请先在 Telegram 设置中启用两步验证。")
     check = pwd_mod.compute_check(pwd_info, secret)
+    mark_write()
     try:
         await client(functions.messages.EditChatCreatorRequest(chat_entity, user_entity, check))
     except errors.PasswordHashInvalidError:
-        raise RetryableInputError("两步验证密码错误，请重新输入。") from None
+        raise RetryableInputError("两步验证密码错误，请重新输入。", kind="auth_required") from None
     except (errors.PasswordTooFreshError, errors.SessionTooFreshError) as exc:
-        raise TgError(f"Telegram 要求等待 {exc.seconds} 秒后再转让。") from None
+        raise TgError(
+            f"Telegram 要求等待 {exc.seconds} 秒后再转让。",
+            kind="rate_limited",
+            retry_after=exc.seconds,
+        ) from None
     except _ADMIN_ERRORS as exc:
         raise TgError("当前账号无权转让该群组或频道。", kind="permission_denied") from exc
     return {

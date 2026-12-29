@@ -8,7 +8,7 @@ from datetime import datetime
 from telethon import functions, types
 
 from .client import run_with_client
-from .output import TgError, fmt_date, json_pp
+from .output import TgError, fmt_date, json_pp, mark_write
 from .resolve import resolve_chat
 
 # "forever" mute: the official clients pin mute_until to a far-future timestamp
@@ -30,6 +30,7 @@ async def cmd_unarchive(args) -> None:
 async def _set_folder(args, folder: int, done: str) -> None:
     async with run_with_client(args) as client:
         entity = await resolve_chat(client, args.chat, exact=True)
+        mark_write()
         await client.edit_folder(entity, folder=folder)
         print(done)
 
@@ -51,6 +52,7 @@ async def cmd_unmute(args) -> None:
 async def _update_notify(args, mute_until: int, done: str) -> None:
     async with run_with_client(args) as client:
         entity = await resolve_chat(client, args.chat, exact=True)
+        mark_write()
         await client(
             functions.account.UpdateNotifySettingsRequest(
                 peer=entity,
@@ -63,6 +65,7 @@ async def _update_notify(args, mute_until: int, done: str) -> None:
 async def cmd_chat_title(args) -> None:
     async with run_with_client(args) as client:
         peer = await _input_peer(client, args.chat)
+        mark_write()
         if isinstance(peer, types.InputPeerChannel):
             await client(functions.channels.EditTitleRequest(channel=peer, title=args.title))
         elif isinstance(peer, types.InputPeerChat):
@@ -77,6 +80,7 @@ async def cmd_chat_title(args) -> None:
 async def cmd_chat_about(args) -> None:
     async with run_with_client(args) as client:
         entity = await resolve_chat(client, args.chat, exact=True)
+        mark_write()
         await client(functions.messages.EditChatAboutRequest(peer=entity, about=args.text))
         print("Chat description updated")
 
@@ -89,6 +93,7 @@ async def cmd_chat_photo(args) -> None:
         peer = await _input_peer(client, args.chat)
         uploaded = await client.upload_file(path)
         photo = types.InputChatUploadedPhoto(file=uploaded)
+        mark_write()
         if isinstance(peer, types.InputPeerChannel):
             await client(functions.channels.EditPhotoRequest(channel=peer, photo=photo))
         elif isinstance(peer, types.InputPeerChat):
@@ -101,6 +106,7 @@ async def cmd_chat_photo(args) -> None:
 async def cmd_invite_link(args) -> None:
     async with run_with_client(args) as client:
         entity = await resolve_chat(client, args.chat, exact=True)
+        mark_write()
         res = await client(functions.messages.ExportChatInviteRequest(peer=entity))
         link = getattr(res, "link", None)
         if not link:
@@ -123,6 +129,7 @@ async def cmd_join(args) -> None:
         raise TgError("文件夹链接请用 tg folder-preview 预览或 tg folder-join 加入。")
     async with run_with_client(args) as client:
         h = _invite_hash(args.link)
+        mark_write()
         if h:
             await client(functions.messages.ImportChatInviteRequest(hash=h))
             print("Joined private group")
@@ -135,6 +142,7 @@ async def cmd_join(args) -> None:
 async def cmd_clear_history(args) -> None:
     async with run_with_client(args) as client:
         peer = await client.get_input_entity(await resolve_chat(client, args.chat, exact=True))
+        mark_write()
         if isinstance(peer, types.InputPeerChannel):
             # supergroups/channels reject messages.DeleteHistoryRequest
             await client(
@@ -257,6 +265,7 @@ async def cmd_folders(args) -> None:
 
 async def save_filter(client, folder):
     request = functions.messages.UpdateDialogFilterRequest(id=folder.id, filter=folder)
+    mark_write()
     if not await client(request):
         raise TgError("Telegram 未确认文件夹更新，请核对文件夹内容。")
 
@@ -337,6 +346,7 @@ async def cmd_folder_del(args) -> None:
             raise TgError(
                 "请在 Telegram 中管理共享文件夹的退出或删除。撤销链接用 folder-link-revoke。"
             )
+        mark_write()
         await client(functions.messages.UpdateDialogFilterRequest(id=filt.id))
         print(f"Folder deleted: [{filt.id}] {_filter_title(filt)}")
 
@@ -351,6 +361,7 @@ async def cmd_folder_order(args) -> None:
             ids.append(filt.id)
         all_ids = [f.id for f in await _get_filters(client)]
         missing = [i for i in all_ids if i not in ids]
+        mark_write()
         await client(functions.messages.UpdateDialogFiltersOrderRequest(order=ids + missing))
         print("Folder order updated: " + " → ".join(str(i) for i in ids))
 

@@ -12,23 +12,18 @@ from .autoreply_state import (
     unknown,
 )
 from .client import run_with_client
-from .output import TgError, json_pp
+from .output import TgError, json_pp, mark_write
 from .resolve import resolve_chat
 
 
 async def _target(client, chat):
-    from .policy import check_chat
-
     # 只解析一次，权限检查、查询原消息和实际发送都使用同一个 InputPeer。
     reference = await resolve_chat(client, chat, exact=True)
     peer = await client.get_input_entity(reference)
-    await check_chat(client, peer)
     me = await client.get_me()
     if not me:
-        raise TgError("无法确认当前登录身份。")
+        raise TgError("无法确认当前登录身份。", kind="session_expired")
     chat_id = me.id if isinstance(peer, types.InputPeerSelf) else utils.get_peer_id(peer)
-    if isinstance(reference, int) and reference != chat_id:
-        raise TgError("解析后的会话与指定 ID 不符。")
     return me, peer, chat_id
 
 
@@ -124,6 +119,7 @@ async def _send(client, peer, chat_id, message_id, text, submission):
     from .agent_output import classify
 
     slow_mode = False
+    mark_write()
     try:
         sent = await client.send_message(
             peer, text, reply_to=message_id, parse_mode=None, link_preview=False

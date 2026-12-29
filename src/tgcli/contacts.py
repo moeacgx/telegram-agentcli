@@ -7,7 +7,7 @@ from pathlib import Path
 from telethon import functions, types
 
 from .client import run_with_client
-from .output import TgError, json_pp
+from .output import TgError, json_pp, mark_write
 from .resolve import resolve_chat
 
 _FIELDS = ("phone", "first_name", "last_name")
@@ -62,6 +62,7 @@ async def cmd_contact_add(args) -> None:
     first, _, last = args.name.partition(" ")
     async with run_with_client(args) as client:
         entity = await resolve_chat(client, args.user, exact=True)
+        mark_write()
         res = await client(
             functions.contacts.AddContactRequest(
                 id=entity,
@@ -97,6 +98,7 @@ async def _resolve_contact_refs(client, users: list[str]) -> list:
 async def cmd_contact_del(args) -> None:
     async with run_with_client(args) as client:
         refs = await _resolve_contact_refs(client, args.users)
+        mark_write()
         await client(functions.contacts.DeleteContactsRequest(id=refs))
         print(f"Deleted {len(refs)} contact(s)")
 
@@ -113,6 +115,7 @@ async def cmd_contact_import(args) -> None:
         for i, r in enumerate(rows)
     ]
     async with run_with_client(args) as client:
+        mark_write()
         res = await client(functions.contacts.ImportContactsRequest(contacts=contacts))
         imported = len(getattr(res, "imported", []) or [])
         retry = len(getattr(res, "retry_contacts", []) or [])

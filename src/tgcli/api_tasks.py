@@ -20,8 +20,7 @@ class ApiError(Exception):
     def __init__(self, status, code, message, retryable=False, *, error_code=None):
         self.status = status
         self.body = {"success": False, "error": message, "code": code, "retryable": retryable}
-        if error_code and error_code != code:
-            self.body["error_code"] = error_code
+        self.body["error_code"] = error_code or code
         super().__init__(message)
 
 

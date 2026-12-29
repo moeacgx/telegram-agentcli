@@ -7,7 +7,7 @@ import re
 from telethon import functions, types
 
 from .client import run_with_client
-from .output import TgError
+from .output import TgError, mark_write
 from .resolve import resolve_chat
 
 
@@ -53,6 +53,7 @@ async def cmd_sf(args) -> None:
         files = [os.path.expanduser(f) for f in args.files]
         # single file must be a string; a list of 2-10 becomes an album
         payload = files[0] if len(files) == 1 else files
+        mark_write()
         sent = await client.send_file(entity, payload, caption=args.caption)
         count = len(sent) if isinstance(sent, list) else 1
         print(f"Sent {count} file(s)")
@@ -61,6 +62,7 @@ async def cmd_sf(args) -> None:
 async def cmd_voice(args) -> None:
     async with run_with_client(args) as client:
         entity = await resolve_chat(client, args.chat, exact=True)
+        mark_write()
         await client.send_file(entity, os.path.expanduser(args.file), voice_note=True)
         print("Voice note sent")
 
@@ -71,6 +73,7 @@ async def cmd_sticker(args) -> None:
         raise TgError(f"file not found: {path}")
     async with run_with_client(args) as client:
         entity = await resolve_chat(client, args.chat, exact=True)
+        mark_write()
         await client.send_file(entity, path, force_document=False)
         print("Sticker sent")
 
@@ -89,6 +92,7 @@ async def cmd_gif(args) -> None:
         if not docs:
             raise TgError(f"no GIFs found for {args.query!r}")
         idx = min(max(args.index, 1), len(docs)) - 1
+        mark_write()
         await client.send_file(entity, docs[idx])
         print(f"GIF sent (match {idx + 1} of {len(docs)} for {args.query!r})")
 
@@ -128,6 +132,7 @@ async def cmd_upload(args) -> None:
     if not os.path.exists(path):
         raise TgError(f"file not found: {path}")
     async with run_with_client(args) as client:
+        mark_write()
         handle = await client.upload_file(path)
         md5 = getattr(handle, "md5", None)
         print(f"Uploaded {path}")

@@ -7,7 +7,7 @@ from telethon import functions, types
 
 from . import agent_output, config, policy
 from .client import run_with_client
-from .output import TgError, fmt_message_row, json_pp
+from .output import TgError, fmt_message_row, json_pp, mark_write
 from .resolve import resolve_chat
 
 # friendly names for the privacy keys (value -> InputPrivacyKey class name)
@@ -29,6 +29,8 @@ _PRIVACY_KEYS = {
 async def cmd_me(args) -> None:
     async with run_with_client(args) as client:
         me = await client.get_me()
+        if not me and args.json_v1:
+            raise TgError("账号授权已失效，请重新登录。", kind="session_expired")
         print(json_pp(me.to_dict() if me else {}))
 
 
@@ -262,6 +264,7 @@ async def cmd_profile(args) -> None:
     if not (args.name or args.bio or args.photo):
         raise TgError("nothing to update; pass at least one of --name / --bio / --photo")
     async with run_with_client(args) as client:
+        mark_write()
         if args.name:
             first, _, last = args.name.partition(" ")
             await client(
@@ -280,10 +283,11 @@ async def cmd_photo_del(args) -> None:
     async with run_with_client(args) as client:
         photos = await client.get_profile_photos("me")
         if not photos:
-            print("(no profile photos)")
+            print("[]" if args.json_v1 else "(no profile photos)")
             return
         if not args.all:
             photos = photos[:1]  # just the most recent one
+        mark_write()
         await client(
             functions.photos.DeletePhotosRequest(
                 id=[
@@ -401,6 +405,7 @@ async def cmd_privacy_set(args) -> None:
             rules.append(types.InputPrivacyValueAllowUsers(users=resolved_allow))
         if resolved_deny:
             rules.append(types.InputPrivacyValueDisallowUsers(users=resolved_deny))
+        mark_write()
         await client(functions.account.SetPrivacyRequest(key=_privacy_key(args.key), rules=rules))
         desc = base_map[base]
         if resolved_allow:
@@ -413,6 +418,7 @@ async def cmd_privacy_set(args) -> None:
 async def cmd_block(args) -> None:
     async with run_with_client(args) as client:
         entity = await resolve_chat(client, args.user, exact=True)
+        mark_write()
         await client(functions.contacts.BlockRequest(id=entity))
         print(f"Blocked {args.user}")
 
@@ -420,6 +426,7 @@ async def cmd_block(args) -> None:
 async def cmd_unblock(args) -> None:
     async with run_with_client(args) as client:
         entity = await resolve_chat(client, args.user, exact=True)
+        mark_write()
         await client(functions.contacts.UnblockRequest(id=entity))
         print(f"Unblocked {args.user}")
 

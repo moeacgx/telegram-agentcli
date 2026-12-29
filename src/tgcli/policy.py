@@ -7,7 +7,7 @@ from contextvars import ContextVar
 from pathlib import Path
 
 from . import config
-from .output import TgError
+from .output import AccessDenied, TgError
 
 # 只有能在实际调用路径核实目标的命令才可以授予受限 Agent。
 _ACTIONS = {
@@ -44,6 +44,7 @@ _MCP_ACTIONS = {
 }
 _invocation: ContextVar[tuple[str, dict] | None] = ContextVar("agent_action", default=None)
 _allowed_chats: ContextVar[frozenset[int] | None] = ContextVar("allowed_chats", default=None)
+_targets: ContextVar[dict | None] = ContextVar("request_targets", default=None)
 
 
 def _rules(path: str) -> dict:
@@ -79,7 +80,27 @@ def _rules(path: str) -> dict:
 
 
 def denied(message: str):
-    raise TgError(f"权限不足：{message}", code=2, kind="permission_denied")
+    raise AccessDenied(message)
+
+
+@contextmanager
+def request_targets(targets: dict):
+    """每个可重试请求单独保存已解析的目标，重试前再次核对。"""
+    token = _targets.set(targets)
+    try:
+        yield
+    finally:
+        _targets.reset(token)
+
+
+def pin_target(name: str, *ids: int) -> None:
+    targets = _targets.get()
+    if targets is not None and targets.setdefault(name, ids) != ids:
+        raise TgError("重试目标已经变化，请核对原请求和实际目标。", kind="request_conflict")
+
+
+def needs_chat_id() -> bool:
+    return chat_limited() or _targets.get() is not None
 
 
 @contextmanager
@@ -159,5 +180,9 @@ def chat_limited() -> bool:
 
 
 async def check_chat(client, entity) -> None:
-    if chat_limited() and not chat_allowed(await client.get_peer_id(entity)):
+    if not needs_chat_id():
+        return
+    chat_id = await client.get_peer_id(entity)
+    if not chat_allowed(chat_id):
         denied("该会话不在授权范围内。")
+    pin_target("chat", chat_id)

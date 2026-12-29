@@ -9,7 +9,7 @@ from datetime import datetime, timedelta
 from telethon import functions, types
 
 from .client import run_with_client
-from .output import TgError, fmt_date, json_pp
+from .output import TgError, fmt_date, json_pp, mark_write
 from .preview import preview_info, print_preview
 from .resolve import resolve_chat
 
@@ -42,7 +42,7 @@ async def preview_send(
     client, entity, text: str, reply_to: int | None = None, parse_mode: str | None = None
 ) -> dict:
     """预览发送参数，目标由调用方通过 resolve_chat(..., exact=True) 固定。"""
-    info = await preview_info(client, entity, "send")
+    info = await preview_info(client, entity, "reply" if reply_to is not None else "send")
     if reply_to is not None:
         impact = f"将在该会话中回复消息 {reply_to}。"
     elif info["chat_id"] == info["actor"]["user_id"]:
@@ -66,10 +66,13 @@ async def cmd_send(args) -> None:
     text = " ".join(args.text)
     if not text:
         raise TgError("消息内容不能为空。")
+    reply_to = getattr(args, "msg_id", None)
+    if reply_to is not None and reply_to <= 0:
+        raise TgError("引用消息 ID 必须是正整数。")
     async with run_with_client(args) as client:
         entity = await resolve_chat(client, args.chat, exact=True)
         if args.dry_run:
-            info = await preview_send(client, entity, text, parse_mode=args.parse_mode)
+            info = await preview_send(client, entity, text, reply_to, args.parse_mode)
             if args.json:
                 print(json_pp(info))
             else:
@@ -77,24 +80,20 @@ async def cmd_send(args) -> None:
                 print(f"格式　{info['parse_mode'] or '纯文本'}")
                 print(f"原文　{info['text']!r}")
             return
-        msg = await client.send_message(entity, text, parse_mode=args.parse_mode)
+        mark_write()
+        msg = await client.send_message(entity, text, reply_to=reply_to, parse_mode=args.parse_mode)
         if args.json:
-            result = {"ok": True, "action": "send", "chat_id": msg.chat_id, "message_id": msg.id}
+            result = {"ok": True, "action": args.cmd, "chat_id": msg.chat_id, "message_id": msg.id}
             print(json_pp(result))
         else:
-            print(f"Message sent (id: {msg.id})")
-
-
-async def cmd_reply(args) -> None:
-    async with run_with_client(args) as client:
-        entity = await resolve_chat(client, args.chat, exact=True)
-        msg = await client.send_message(entity, " ".join(args.text), reply_to=args.msg_id)
-        print(f"Reply sent (id: {msg.id})")
+            label = "Reply" if reply_to is not None else "Message"
+            print(f"{label} sent (id: {msg.id})")
 
 
 async def cmd_edit(args) -> None:
     async with run_with_client(args) as client:
         entity = await resolve_chat(client, args.chat, exact=True)
+        mark_write()
         await client.edit_message(entity, args.msg_id, args.new_text)
         print("Message edited")
 
@@ -102,6 +101,7 @@ async def cmd_edit(args) -> None:
 async def cmd_del(args) -> None:
     async with run_with_client(args) as client:
         entity = await resolve_chat(client, args.chat, exact=True)
+        mark_write()
         await client.delete_messages(entity, args.ids, revoke=True)
         print(f"Deleted {len(args.ids)} message(s)")
 
@@ -110,6 +110,7 @@ async def cmd_fwd(args) -> None:
     async with run_with_client(args) as client:
         from_entity = await resolve_chat(client, args.from_chat, exact=True)
         to_entity = await resolve_chat(client, args.to, exact=True)
+        mark_write()
         sent = await client.forward_messages(to_entity, args.msg_ids, from_peer=from_entity)
         print(f"Forwarded {len(sent)} message(s)")
 
@@ -136,6 +137,7 @@ async def cmd_poll(args) -> None:
             quiz=args.quiz,
             multiple_choice=args.multiple,
         )
+        mark_write()
         msg = await client.send_message(entity, file=types.InputMediaPoll(poll=poll))
         print(f"Poll sent (id: {msg.id})")
 
@@ -146,6 +148,7 @@ async def cmd_schedule(args) -> None:
         raise TgError("schedule time must be in the future")
     async with run_with_client(args) as client:
         entity = await resolve_chat(client, args.chat, exact=True)
+        mark_write()
         msg = await client.send_message(entity, " ".join(args.text), schedule=when)
         print(f"Scheduled (id: {msg.id}) for {fmt_date(when)}")
 
@@ -156,7 +159,7 @@ async def cmd_scheduled(args) -> None:
         res = await client(functions.messages.GetScheduledHistoryRequest(peer=entity, hash=0))
         msgs = getattr(res, "messages", []) or []
         if not msgs:
-            print("(no scheduled messages)")
+            print("[]" if args.json_v1 else "(no scheduled messages)")
             return
         if args.json:
             print(json_pp([m.to_dict() for m in msgs]))
@@ -169,6 +172,7 @@ async def cmd_scheduled(args) -> None:
 async def cmd_unschedule(args) -> None:
     async with run_with_client(args) as client:
         entity = await resolve_chat(client, args.chat, exact=True)
+        mark_write()
         await client(functions.messages.DeleteScheduledMessagesRequest(peer=entity, id=args.ids))
         print(f"Unscheduled {len(args.ids)} message(s)")
 
@@ -178,6 +182,7 @@ async def cmd_draft(args) -> None:
         entity = await resolve_chat(client, args.chat, exact=bool(args.text))
         if args.text:
             text = " ".join(args.text)
+            mark_write()
             await client(functions.messages.SaveDraftRequest(peer=entity, message=text))
             print("Draft saved")
             return
@@ -185,13 +190,17 @@ async def cmd_draft(args) -> None:
         async for d in client.iter_drafts(entity):
             text = d.raw_text or ""
             break
-        print(text if text else "(no draft)")
+        if args.json_v1:
+            print(json_pp({"text": text} if text else []))
+        else:
+            print(text if text else "(no draft)")
 
 
 async def cmd_draft_clear(args) -> None:
     async with run_with_client(args) as client:
         entity = await resolve_chat(client, args.chat, exact=True)
         # an empty message clears the draft
+        mark_write()
         await client(functions.messages.SaveDraftRequest(peer=entity, message=""))
         print("Draft cleared")
 
@@ -199,6 +208,7 @@ async def cmd_draft_clear(args) -> None:
 async def cmd_react(args) -> None:
     async with run_with_client(args) as client:
         entity = await resolve_chat(client, args.chat, exact=True)
+        mark_write()
         await client(
             functions.messages.SendReactionRequest(
                 peer=entity,
@@ -214,6 +224,7 @@ async def cmd_unreact(args) -> None:
     async with run_with_client(args) as client:
         entity = await resolve_chat(client, args.chat, exact=True)
         # an empty reaction list removes our reaction
+        mark_write()
         await client(
             functions.messages.SendReactionRequest(peer=entity, msg_id=args.msg_id, reaction=[])
         )
@@ -223,6 +234,7 @@ async def cmd_unreact(args) -> None:
 async def cmd_pin(args) -> None:
     async with run_with_client(args) as client:
         entity = await resolve_chat(client, args.chat, exact=True)
+        mark_write()
         await client.pin_message(entity, args.msg_id)
         print(f"Pinned message {args.msg_id}")
 
@@ -230,6 +242,7 @@ async def cmd_pin(args) -> None:
 async def cmd_unpin(args) -> None:
     async with run_with_client(args) as client:
         entity = await resolve_chat(client, args.chat, exact=True)
+        mark_write()
         if args.msg_id is None:
             await client.unpin_message(entity)
             print("Unpinned all messages")
@@ -241,6 +254,7 @@ async def cmd_unpin(args) -> None:
 async def cmd_read(args) -> None:
     async with run_with_client(args) as client:
         entity = await resolve_chat(client, args.chat, exact=True)
+        mark_write()
         await client.send_read_acknowledge(entity, clear_mentions=True)
         print("Marked as read")
 
@@ -268,6 +282,7 @@ async def cmd_contact_card(args) -> None:
     first, _, last = args.name.partition(" ")
     async with run_with_client(args) as client:
         entity = await resolve_chat(client, args.chat, exact=True)
+        mark_write()
         msg = await client.send_message(
             entity,
             file=types.InputMediaContact(
@@ -290,6 +305,9 @@ async def cmd_buttons(args) -> None:
         entity = await resolve_chat(client, args.chat)
         msg = await client.get_messages(entity, ids=args.msg_id)
         rows = getattr(msg, "buttons", None)
+        if args.json_v1:
+            print(json_pp([{"index": i, "text": b.text} for i, b in enumerate(_flat_buttons(msg))]))
+            return
         if not rows:
             raise TgError(f"message {args.msg_id} has no inline buttons")
         idx = 0
@@ -346,6 +364,7 @@ async def cmd_press(args) -> None:
         entity = await resolve_chat(client, args.chat, exact=True)
         msg = await client.get_messages(entity, ids=args.msg_id)
         idx = _resolve_button_index(msg, args.button, args.by_text, args.by_index)
+        mark_write()
         res = await msg.click(idx)
         answer = getattr(res, "message", None) if res is not None else None
         alert = bool(getattr(res, "alert", None)) if res is not None else False
@@ -363,7 +382,7 @@ async def cmd_reactions(args) -> None:
         # after removing your own reaction the server still returns an
         # (empty) MessageReactions object instead of None
         if r is None or not getattr(r, "results", None):
-            print("(no reactions)")
+            print("[]" if args.json_v1 else "(no reactions)")
             return
         if args.json:
             print(json_pp(r.to_dict()))
@@ -403,7 +422,8 @@ def setup(subparsers, common=None) -> None:
     sp.add_argument("chat")
     sp.add_argument("msg_id", type=int)
     sp.add_argument("text", nargs="+")
-    sp.set_defaults(func=cmd_reply)
+    sp.add_argument("--dry-run", action="store_true", help="仅预览引用回复，不发送")
+    sp.set_defaults(func=cmd_send, parse_mode="md")
 
     sp = subparsers.add_parser("edit", parents=parents, help="Edit your own message")
     sp.add_argument("chat")

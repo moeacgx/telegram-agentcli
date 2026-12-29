@@ -8,6 +8,7 @@ import json
 import os
 import sys
 from collections.abc import Awaitable, Callable, Iterator
+from dataclasses import dataclass
 from typing import Any
 
 from mcp.server.fastmcp import FastMCP
@@ -19,6 +20,7 @@ from . import (
     agent_output,
     auth,
     autoreply,
+    autoreply_state,
     config,
     doctor,
     folder_links,
@@ -30,7 +32,7 @@ from . import (
 from .chats import account_chats, query_accounts
 from .client import run_with_client
 from .http_common import header_authorized, port_arg
-from .output import TgError
+from .output import TgError, mark_write, track_writes
 from .resolve import resolve_chat
 
 _HTTP_HOST = "127.0.0.1"
@@ -38,8 +40,26 @@ _HTTP_PORT = 8765
 _HTTP_PATH = "/mcp"
 _ALL_SCOPES = ("read", "write", "admin", "login")
 _MAX_REQUESTS = 1024
-_REQUESTS: dict[tuple[str, str, str], tuple[str, asyncio.Future]] = {}
-_IMPLICIT_REQUESTS: dict[str, tuple[str, str, str]] = {}
+
+
+@dataclass
+class _Request:
+    fingerprint: str
+    future: asyncio.Future
+    targets: dict[str, tuple[int, ...]]
+
+    def can_retry(self, tool: str) -> bool:
+        if not self.future.done():
+            return False
+        result, error = self.future.result()
+        if error:
+            return error["retryable"]
+        # 被拒绝的自主回复需要重新核对接管和暂停，发送凭据由持久化层去重。
+        return tool == "telegram_auto_reply" and result.get("status") == "rejected"
+
+
+_REQUESTS: dict[tuple[str, str], _Request] = {}
+_IMPLICIT_REQUESTS: dict[str, str] = {}
 _ACTIVE_SCOPES: frozenset[str] = frozenset({"read"})
 
 _INSTRUCTIONS = (
@@ -82,7 +102,8 @@ class TelegramMCP(FastMCP):
     async def call_tool(self, name, arguments):
         # 包含 SDK 的参数校验，避免把校验错误中的原始输入发给客户端。
         try:
-            with policy.agent_action(name):
+            reply = name == "telegram_send" and (arguments or {}).get("reply_to") is not None
+            with policy.agent_action("reply" if reply else name):
                 result = await super().call_tool(name, arguments)
         except Exception as exc:
             if isinstance(exc, ToolError) and exc.__cause__ is not None:
@@ -119,7 +140,7 @@ def _parse_scopes(raw: str | None) -> frozenset[str]:
 
 def _require_scope(*needed: str) -> None:
     if not _ACTIVE_SCOPES.intersection(needed):
-        raise PermissionError(f"权限不足：需要 scope {' 或 '.join(needed)}")
+        policy.denied(f"需要 scope {' 或 '.join(needed)}。")
 
 
 def _public_error(exc: Exception) -> str:
@@ -153,72 +174,67 @@ def _request_id(value: str | None) -> str:
 
 async def _idempotent(
     account: str | None,
-    rid: str,
+    rid: str | None,
     tool: str,
     params: dict[str, Any],
     call: Callable[[str, str | None], Awaitable[dict[str, Any]]],
+    *,
+    dry_run: bool = False,
 ) -> dict[str, Any]:
-    # 省略账号的重试直接查首次绑定，即使默认账号已切换或原会话已退出。
-    key = _IMPLICIT_REQUESTS.get(rid) if account is None else None
-    session = None
-    if key is None and tool == "telegram_login_batch":
-        key = ("", "login_batch", rid)
-    label = key[0] if key is not None else config.select_account(account)
+    if dry_run and rid is None:
+        return await call(config.select_account(account), None)
+    rid = _request_id(rid)
+    # 默认账号切换后仍按首次绑定查找。每次都核对授权和本地会话，再复用结果。
+    label = _IMPLICIT_REQUESTS.get(rid) if account is None else None
+    if label is None:
+        label = "" if tool == "telegram_login_batch" else config.select_account(account)
     rule = policy.check_account(label)
-    if key is None:
-        if tool != "telegram_login":
-            session = config.load_session(label)
-        identity = hashlib.sha256(session.encode()).hexdigest() if session else "login"
-        key = (label, identity, rid)
-    # 授权收窄后不能直接回放之前可见的会话结果。
-    raw = json.dumps([tool, params, rule], sort_keys=True).encode()
+    login = tool in {"telegram_login", "telegram_login_batch"}
+    session = None if login else config.load_session(label)
+    key = (label, rid)
+    raw = json.dumps([tool, params, rule, session], sort_keys=True).encode()
     fingerprint = hashlib.sha256(raw).hexdigest()
-    if key in _REQUESTS:
-        previous, future = _REQUESTS[key]
-        if previous != fingerprint:
-            raise ValueError("request_id 已用于不同参数，请核对原操作。")
+    previous = _REQUESTS.get(key)
+    if previous and previous.fingerprint != fingerprint:
+        raise TgError("请求参数、账号会话或授权已变化，请核对原操作。", kind="request_conflict")
+    if dry_run:
+        # 复用原请求的账号和已解析目标，只在副本上核对，预览本身不占用编号。
+        with policy.request_targets(previous.targets.copy() if previous else {}):
+            return await call(label, session)
+    if previous is not None:
         if account is None:
-            _IMPLICIT_REQUESTS[rid] = key
-        retry = False
-        if future.done():
-            previous_result, cached_error = future.result()
-            if cached_error:
-                retry = cached_error["retryable"]
-            elif tool == "telegram_auto_reply":
-                # 重新核对暂停、人工接管和限频状态，发送凭据由持久化层去重。
-                retry = previous_result.get("status") == "rejected"
-        if not retry:
-            result, error = await asyncio.shield(future)
+            _IMPLICIT_REQUESTS[rid] = label
+        if not previous.can_retry(tool):
+            result, error = await asyncio.shield(previous.future)
             if error:
                 raise _ToolFailure(error)
+            if tool == "telegram_auto_reply" and result.get("status") == "unknown":
+                return autoreply_state.refresh_receipt(result)
             return result
-        # 可重试的失败重新执行，但只能使用原账号和原会话。
-        if key[1] not in {"login", "login_batch"} and session is None:
-            session = config.load_session(label)
-            if hashlib.sha256(session.encode()).hexdigest() != key[1]:
-                raise TgError("原账号会话已变化，请先核对操作结果。", kind="session_expired")
         del _REQUESTS[key]
     if len(_REQUESTS) >= _MAX_REQUESTS:
-        oldest = next((key for key, (_, fut) in _REQUESTS.items() if fut.done()), None)
+        oldest = next((k for k, req in _REQUESTS.items() if req.future.done()), None)
         if oldest is None:
             raise RuntimeError("正在处理的请求过多，请稍后再试。")
         del _REQUESTS[oldest]
-        if _IMPLICIT_REQUESTS.get(oldest[2]) == oldest:
-            del _IMPLICIT_REQUESTS[oldest[2]]
+        if _IMPLICIT_REQUESTS.get(oldest[1]) == oldest[0]:
+            del _IMPLICIT_REQUESTS[oldest[1]]
     future = asyncio.get_running_loop().create_future()
-    _REQUESTS[key] = (fingerprint, future)
+    targets = previous.targets if previous is not None else {}
+    _REQUESTS[key] = _Request(fingerprint, future, targets)
     if account is None:
-        _IMPLICIT_REQUESTS[rid] = key
+        _IMPLICIT_REQUESTS[rid] = label
     try:
-        result = await call(key[0], session)
-        if key[0]:
-            result["account"] = key[0]
+        with track_writes() as write, policy.request_targets(targets):
+            result = await call(label, session)
+        if label:
+            result["account"] = label
     except asyncio.CancelledError:
-        error = agent_output.classify(TimeoutError(), write=True, request_id=rid)
+        error = agent_output.classify(TimeoutError(), write=write.started, request_id=rid)
         future.set_result((None, error))
         raise
     except Exception as exc:
-        error = agent_output.classify(exc, write=not params.get("dry_run"), request_id=rid)
+        error = agent_output.classify(exc, write=write.started, request_id=rid)
         future.set_result((None, error))
         raise _ToolFailure(error) from None
     future.set_result((result, None))
@@ -321,7 +337,8 @@ async def telegram_context(account: str | None = None) -> dict[str, Any]:
         detail = agent_output.classify(exc)
         return {**info, "status": "error", "message": detail["message"], "error": detail}
     if me is None:
-        return {**info, "status": "not_logged_in", "message": "请重新登录该账号。"}
+        error = agent_output.classify(TgError("请重新登录该账号。", kind="session_expired"))
+        return {**info, "status": "not_logged_in", "message": error["message"], "error": error}
     return {
         **info,
         "status": "ok",
@@ -409,20 +426,19 @@ async def telegram_send(
         raise ValueError("reply_to 必须是正整数")
     if parse_mode not in (None, "md", "markdown", "html"):
         raise ValueError("parse_mode 只能是 md / markdown / html 或省略")
-    if dry_run:
-        async with run_with_client(None, account=account) as client:
-            entity = await resolve_chat(client, chat, exact=True)
-            return await messages.preview_send(client, entity, text, reply_to, parse_mode)
-    rid = _request_id(request_id)
+    rid = None if dry_run and request_id is None else _request_id(request_id)
 
     async def _do(label, session) -> dict[str, Any]:
         async with run_with_client(None, account=label, session=session) as client:
             entity = await resolve_chat(client, chat, exact=True)
+            if dry_run:
+                return await messages.preview_send(client, entity, text, reply_to, parse_mode)
+            mark_write()
             msg = await client.send_message(entity, text, reply_to=reply_to, parse_mode=parse_mode)
             return {"ok": True, "chat": chat, "message_id": msg.id, "request_id": rid}
 
     params = {"chat": chat, "text": text, "reply_to": reply_to, "parse_mode": parse_mode}
-    return await _idempotent(account, rid, "telegram_send", params, _do)
+    return await _idempotent(account, rid, "telegram_send", params, _do, dry_run=dry_run)
 
 
 @mcp.tool()
@@ -451,10 +467,8 @@ async def telegram_auto_reply(
             result = await autoreply.reply(client, chat, message_id, text, rid, dry_run)
             return {"account": label, **result}
 
-    if dry_run:
-        return await submit(config.select_account(account), None)
     params = {"chat": chat, "message_id": message_id, "text": text}
-    return await _idempotent(account, rid, "telegram_auto_reply", params, submit)
+    return await _idempotent(account, rid, "telegram_auto_reply", params, submit, dry_run=dry_run)
 
 
 @mcp.tool()
@@ -603,17 +617,14 @@ async def telegram_set_username(
     _required(chat, "chat")
     if not isinstance(username, str):
         raise ValueError("username 必须是字符串")
-    if dry_run:
-        async with run_with_client(None, account=account) as client:
-            return await management.set_username(client, chat, username, dry_run=True)
-    rid = _request_id(request_id)
-
     async def _do(label, session) -> dict[str, Any]:
         async with run_with_client(None, account=label, session=session) as client:
-            return await management.set_username(client, chat, username)
+            return await management.set_username(client, chat, username, dry_run=dry_run)
 
     params = {"chat": chat, "username": username}
-    return await _idempotent(account, rid, "telegram_set_username", params, _do)
+    return await _idempotent(
+        account, request_id, "telegram_set_username", params, _do, dry_run=dry_run
+    )
 
 
 @mcp.tool()
@@ -626,16 +637,13 @@ async def telegram_set_private(
     """将群组或频道设为私密。需 admin。dry_run 只预览，提交需 request_id。"""
     _require_scope("admin")
     _required(chat, "chat")
-    if dry_run:
-        async with run_with_client(None, account=account) as client:
-            return await management.set_private(client, chat, dry_run=True)
-    rid = _request_id(request_id)
-
     async def _do(label, session) -> dict[str, Any]:
         async with run_with_client(None, account=label, session=session) as client:
-            return await management.set_private(client, chat)
+            return await management.set_private(client, chat, dry_run=dry_run)
 
-    return await _idempotent(account, rid, "telegram_set_private", {"chat": chat}, _do)
+    return await _idempotent(
+        account, request_id, "telegram_set_private", {"chat": chat}, _do, dry_run=dry_run
+    )
 
 
 @mcp.tool()

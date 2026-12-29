@@ -4,7 +4,7 @@ user photos, bot info/commands."""
 from telethon import functions, types
 
 from .client import run_with_client
-from .output import TgError, json_pp
+from .output import TgError, json_pp, mark_write
 from .resolve import resolve_chat
 
 
@@ -150,6 +150,7 @@ async def cmd_bot_commands(args) -> None:
                 types.BotCommand(command=p[i].lstrip("/"), description=p[i + 1])
                 for i in range(0, len(p), 2)
             ]
+        mark_write()
         await client(
             functions.bots.SetBotCommandsRequest(
                 scope=types.BotCommandScopeDefault(), lang_code="", commands=commands

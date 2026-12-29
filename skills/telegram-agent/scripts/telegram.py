@@ -62,6 +62,8 @@ def wait_for_page(tg, task_id, machine=False):
 def main(args):
     boundary = args.index("--") if "--" in args else len(args)
     machine = "--json-v1" in args[:boundary]
+    if machine and hasattr(sys.stdout, "reconfigure"):
+        sys.stdout.reconfigure(encoding="utf-8")
     args = [a for a in args[:boundary] if a != "--json-v1"] + args[boundary:]
     tg = shutil.which("tg")
     if not tg:
