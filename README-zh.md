@@ -46,7 +46,7 @@
 
 ## 自己装也很快
 
-使用随版本发布的 [Windows、Linux 和 macOS 独立安装包](docs/standalone.md)，解压后即可运行。也可以准备好 Python 3.10+ 和 [uv](https://docs.astral.sh/uv/)，在终端运行以下命令。
+所选版本提供独立安装包时，可按 [Windows、Linux 和 macOS 安装指南](docs/standalone.md) 校验并解压。使用源码安装时，准备好 Python 3.10+ 和 [uv](https://docs.astral.sh/uv/)，在终端运行以下命令。
 
 ~~~bash
 git clone --branch main https://github.com/moeacgx/telegram-agentcli.git

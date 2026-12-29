@@ -1,6 +1,6 @@
 # telegram-agentcli 独立安装包
 
-从 [GitHub Releases](https://github.com/moeacgx/telegram-agentcli/releases) 下载与你的系统和处理器匹配的压缩包，以及同名的 `.sha256` 文件。包内自带运行环境，解压后即可使用 CLI、MCP、Skill 和文件夹 REST 服务，无需安装 Python 或 uv。
+在 [GitHub Releases](https://github.com/moeacgx/telegram-agentcli/releases) 的目标版本中查找与你的系统和处理器匹配的压缩包，以及同名的 `.sha256` 文件。包内自带运行环境，解压后即可使用 CLI、MCP、Skill 和文件夹 REST 服务，无需安装 Python 或 uv。若该版本尚未提供对应产物，可按文末说明从源码安装。
 
 ## 选择安装包
 
@@ -13,8 +13,6 @@
 | Linux，glibc 2.39 及以上 | aarch64 | `linux-arm64.tar.gz` | Ubuntu 24.04 ARM64 |
 | macOS 15 及以上 | Intel | `macos-x64.tar.gz` | macOS 15 Intel |
 | macOS 15 及以上 | Apple Silicon | `macos-arm64.tar.gz` | macOS 15 ARM64 |
-
-其他平台可使用文末的 Python 安装方式。
 
 ## 校验和解压
 

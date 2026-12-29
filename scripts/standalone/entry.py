@@ -11,7 +11,7 @@ def main():
     args = sys.argv[1:]
 
     # CLI 和 MCP 都用当前可执行文件拉起网页子进程，任务参数由网页入口读取。
-    if args[:1] == ["--internal-web"]:
+    if command in {"tg", "tg-mcp"} and args[:1] == ["--internal-web"]:
         from tgcli.web import ASSETS, main as web_main
 
         # 构建时从冻结进程读取实际资源目录，无需启动服务或创建登录任务。

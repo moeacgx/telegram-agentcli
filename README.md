@@ -42,12 +42,12 @@ Follow the guide to set TG_MCP_TOKEN locally and start tg-mcp over Streamable HT
 Use the same Bearer token in the client and keep it local. Start with read access and add --scopes read,login for web sign-in through MCP.
 For stdio-only clients use tg-mcp --transport stdio. For Skill-only clients install the telegram-agent Skill.
 Run tg accounts --json. If I need to sign in, run tg login --web and send me the full URL.
-I'll sign in in my browser. Run tg doctor --all --json-v1 and give me one prompt to try.
+After I sign in through the browser, run tg doctor --all --json-v1 and give me one prompt to try.
 ~~~
 
 ## Install it yourself
 
-For Windows, Linux and macOS, see the [standalone packages and checksums](docs/standalone.md) included with releases. To install from source with Python 3.10+ and [uv](https://docs.astral.sh/uv/), run these commands.
+If your release includes a standalone package, follow the [Windows, Linux and macOS installation guide](docs/standalone.md) to verify and extract it. To install from source with Python 3.10+ and [uv](https://docs.astral.sh/uv/), run these commands.
 
 ~~~bash
 git clone --branch main https://github.com/moeacgx/telegram-agentcli.git
