@@ -1,4 +1,4 @@
-"""Telegram MCP 服务端：白名单工具、进程内幂等去重、stdio / streamable-http。"""
+"""Telegram MCP 服务端，默认使用带 Bearer 鉴权的本机 Streamable HTTP。"""
 
 import argparse
 import asyncio
@@ -20,6 +20,9 @@ from .http_common import header_authorized, port_arg
 from .output import TgError
 from .resolve import resolve_chat
 
+_HTTP_HOST = "127.0.0.1"
+_HTTP_PORT = 8765
+_HTTP_PATH = "/mcp"
 _ALL_SCOPES = ("read", "write", "admin", "login")
 _MAX_REQUESTS = 1024
 _REQUESTS: dict[tuple[str, str, str], tuple[str, asyncio.Future]] = {}
@@ -49,7 +52,7 @@ _INSTRUCTIONS = (
     "省略账号的请求在缓存有效期内始终绑定首次选择的账号。"
 )
 
-mcp = FastMCP("telegram-agentcli", instructions=_INSTRUCTIONS)
+mcp = FastMCP("telegram-agentcli", instructions=_INSTRUCTIONS, streamable_http_path=_HTTP_PATH)
 
 
 def _parse_scopes(raw: str | None) -> frozenset[str]:
@@ -679,14 +682,22 @@ class _BearerAuthMiddleware:
 def _serve_http(port: int) -> None:
     token = os.environ.get("TG_MCP_TOKEN", "").strip()
     if not token:
-        raise RuntimeError("streamable-http 模式必须设置环境变量 TG_MCP_TOKEN")
+        raise RuntimeError(
+            "请先在本机设置环境变量 TG_MCP_TOKEN，再启动 HTTP 服务。"
+            "客户端使用同一令牌进行 Bearer 鉴权。"
+            "仅支持 stdio 的客户端请显式添加 --transport stdio。"
+        )
     import uvicorn
 
     app = mcp.streamable_http_app()
     wrapped = _BearerAuthMiddleware(app, token.encode("utf-8"))
+    print(
+        f"tg-mcp: Streamable HTTP（Bearer 鉴权） http://{_HTTP_HOST}:{port}{_HTTP_PATH}",
+        file=sys.stderr,
+    )
     uvicorn.run(
         wrapped,
-        host="127.0.0.1",
+        host=_HTTP_HOST,
         port=port,
         log_level="warning",
         access_log=False,
@@ -694,14 +705,25 @@ def _serve_http(port: int) -> None:
 
 
 def main() -> int:
-    """tg-mcp 入口：默认 stdio；streamable-http 固定监听 127.0.0.1。"""
+    """两种传输共用同一套工具、权限和账号选择规则。"""
     global _ACTIVE_SCOPES
     parser = argparse.ArgumentParser(
         prog="tg-mcp",
-        description="Telegram MCP 服务端（默认 stdio；streamable-http 仅监听 127.0.0.1）。",
+        description=(
+            "Telegram MCP 服务端，默认使用 Streamable HTTP，"
+            f"地址 http://{_HTTP_HOST}:{_HTTP_PORT}{_HTTP_PATH}。"
+            "请设置 TG_MCP_TOKEN，客户端使用同一令牌进行 Bearer 鉴权。"
+        ),
     )
-    parser.add_argument("--transport", choices=("stdio", "streamable-http"), default="stdio")
-    parser.add_argument("--port", type=port_arg, default=8765)
+    parser.add_argument(
+        "--transport",
+        choices=("streamable-http", "stdio"),
+        default="streamable-http",
+        help="默认 streamable-http。旧版配置请补上 --transport stdio，无需 HTTP 令牌",
+    )
+    parser.add_argument(
+        "--port", type=port_arg, default=_HTTP_PORT, help="本机 HTTP 端口，默认 %(default)s"
+    )
     parser.add_argument(
         "--scopes",
         default=None,

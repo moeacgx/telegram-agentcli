@@ -40,8 +40,9 @@ Before sign-in, ask whether I want to use my own Telegram API credentials.
 - Yes — If I need credentials, open https://my.telegram.org/apps and wait for me to return.
   Help me enter TELEGRAM_API_ID and TELEGRAM_API_HASH locally and save both in the active config file.
   Keep the API hash out of chat.
-Follow the guide to set up MCP over Streamable HTTP with read,login and a local Bearer token.
-Use stdio only if the client lacks HTTP support. For Skill-only clients, install the telegram-agent Skill.
+Follow the guide to set TG_MCP_TOKEN locally and start tg-mcp over Streamable HTTP at http://127.0.0.1:8765/mcp.
+Use the same Bearer token in the client and keep it local. Start with read access and add --scopes read,login for web sign-in through MCP.
+For stdio-only clients use tg-mcp --transport stdio. For Skill-only clients install the telegram-agent Skill.
 Run tg accounts --json. If I need to sign in, run tg login --web and send me the full URL.
 I'll use the QR code or phone option in my browser. Verify the account and give me one prompt to try.
 ~~~

@@ -21,19 +21,44 @@ tg login --account 工作号 --web
 
 ## MCP
 
-### 首选 Streamable HTTP
+### 默认使用 Streamable HTTP
 
-在本机生成随机令牌，保存到服务端环境变量 `TG_MCP_TOKEN` 和客户端的密钥管理器。启动服务并保持运行。
+在本机用密码管理器生成并保存随机令牌。将它设为服务端环境变量 `TG_MCP_TOKEN`，启动服务并保持运行。
+例如在 PowerShell 7.1+ 中隐藏输入令牌，再启动默认的只读服务：
 
-```sh
-tg-mcp --transport streamable-http --port 8765 --scopes read,login
+```powershell
+$env:TG_MCP_TOKEN = Read-Host "本机 MCP 令牌" -MaskInput
+tg-mcp
 ```
 
-在同一台电脑的 MCP 客户端里添加 Streamable HTTP 服务，地址填 `http://127.0.0.1:8765/mcp`。
-请求头使用 `Authorization: Bearer <令牌>`，替换为上面保存的令牌。连接后可以问「我登录了哪些 Telegram 账号，当前默认用哪个？」
+也可将 `TG_MCP_TOKEN` 写入[服务端配置文件](#配置)，然后运行 `tg-mcp`。需要通过 MCP 发起网页登录时，
+改用 `tg-mcp --scopes read,login`。完整写法为 `tg-mcp --transport streamable-http --port 8765 --scopes read,login`。
+
+在同一台电脑的客户端中添加 Streamable HTTP 服务，地址填 `http://127.0.0.1:8765/mcp`，
+每次请求都带上 `Authorization: Bearer <令牌>`。以下是 Codex 的 TOML 配置：
+
+```toml
+[mcp_servers.telegram]
+url = "http://127.0.0.1:8765/mcp"
+bearer_token_env_var = "TG_MCP_TOKEN"
+```
+
+客户端进程也要能读取同一令牌。上面的 PowerShell 赋值只对当前终端和它随后启动的子进程生效。
+服务端令牌缺失或全为空白时，程序会在监听前退出。遇到 HTTP 401 时，核对客户端是否发送了正确的 Bearer 令牌。
+
+连接后用 `tools/list` 查看工具，再用 `tools/call` 调用 `telegram_context`，参数为 `{"account":"工作号"}`。
+核对返回的 `account`、`scopes` 和登录状态。传 `{}` 则使用当前默认账号。两种传输共用同一套账号与权限规则。
+
+### 迁移旧版 stdio 配置
+
+升级前检查客户端的 `command` 和 `args`。无参数的 `tg-mcp` 和只传 `--scopes` 的命令现在都启动 HTTP。
+即使子进程继承了令牌，等待 stdio 握手的旧客户端也可能超时。
+
+- 转用 HTTP 时，停用旧的子进程配置，单独启动一次服务，按上面的地址和令牌连接。
+- 继续用 stdio 时，在原有 `args` 中加上 `"--transport", "stdio"`，保留原来的权限参数。此模式无需 HTTP 令牌。
 
 <details>
-<summary>客户端仅支持 stdio 时使用此配置</summary>
+<summary>stdio 客户端示例（读取和网页登录）</summary>
 
 ```json
 {

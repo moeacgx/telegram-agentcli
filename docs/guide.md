@@ -19,19 +19,44 @@ Connect your agent through [MCP](#mcp) or install the [Skill](#skill). For just 
 
 ## MCP
 
-### Recommended transport · Streamable HTTP
+### Streamable HTTP by default
 
-Generate a random token locally. Store it in the server's `TG_MCP_TOKEN` environment variable and in the client's secret store. Start the server and leave it running.
+Generate a random token locally and keep it in your secret store. Set `TG_MCP_TOKEN` in the server's environment and leave the server running.
+For example, in PowerShell 7.1+ you can enter the token with masked input and start the default read-only server.
 
-```sh
-tg-mcp --transport streamable-http --port 8765 --scopes read,login
+```powershell
+$env:TG_MCP_TOKEN = Read-Host "Local MCP token" -MaskInput
+tg-mcp
 ```
 
+You can also set `TG_MCP_TOKEN` in the [server configuration file](#configuration) and run `tg-mcp`. For web sign-in through MCP, use
+`tg-mcp --scopes read,login` or its explicit form `tg-mcp --transport streamable-http --port 8765 --scopes read,login`.
+
 On the same machine, add a Streamable HTTP server at `http://127.0.0.1:8765/mcp` in your MCP client.
-Set the `Authorization: Bearer <token>` header using the saved token. Once connected, ask “Which Telegram accounts are available and which one is the default?”
+Send `Authorization: Bearer <token>` with every request. For Codex, use this TOML configuration.
+
+```toml
+[mcp_servers.telegram]
+url = "http://127.0.0.1:8765/mcp"
+bearer_token_env_var = "TG_MCP_TOKEN"
+```
+
+Make the same token available to the client process. The PowerShell assignment above applies only to this shell and processes it starts afterwards.
+The server exits before binding if the token is missing or blank. For HTTP 401, check that the client sends the correct Bearer token.
+
+After connecting, use `tools/list` to find `telegram_context`. Call it with `tools/call` and arguments `{"account":"work"}`.
+Check `account`, `scopes` and the sign-in status. Passing `{}` selects the current default account. Both transports use the same account and permission rules.
+
+### Migrating existing stdio clients
+
+Check `command` and `args` before upgrading. Both bare `tg-mcp` and invocations with only `--scopes` now start HTTP.
+Even if the child process inherits a token, a client waiting for a stdio handshake can time out.
+
+- To switch to HTTP, disable the old subprocess entry, start the server once and connect using the URL and token above.
+- To keep stdio, add `"--transport", "stdio"` to `args` and keep your existing scope arguments. This mode needs no HTTP token.
 
 <details>
-<summary>Configuration for clients that only support stdio</summary>
+<summary>Example stdio configuration for reading and web sign-in</summary>
 
 ```json
 {
