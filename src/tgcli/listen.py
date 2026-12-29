@@ -17,7 +17,7 @@ from .output import TgError, fmt_message_row
 from .resolve import resolve_chat
 
 _PAGE_SIZE = 100
-_START_WAIT = 30
+_START_WAIT = 60
 
 
 class _OutputError(Exception):
@@ -47,12 +47,22 @@ class _Stream:
         self.count = 0
         self.output_error = None
         self.starting = set()
+        self.stopping = set()
         self.ready = asyncio.Event()
 
     def startup_done(self, account) -> None:
         self.starting.discard(account)
         if not self.starting:
             self.ready.set()
+
+    async def stop_accounts(self, tasks) -> None:
+        # 先标记停止，再取消和回收任务，避免连接恰好完成时又开始监听或重试。
+        self.stopping.update(tasks.values())
+        for task in tasks:
+            task.cancel()
+        await asyncio.gather(*tasks, return_exceptions=True)
+        for account in tasks.values():
+            self.startup_done(account)
 
     @property
     def finished(self) -> bool:
@@ -79,12 +89,16 @@ class _Stream:
             data = {"event": data.get("event", "error"), "error": data}
         self.write(json.dumps(data, ensure_ascii=False))
 
-    def error(self, account, code, message, *, retryable=False, **details) -> None:
+    def terminal_error(self, account, **error) -> None:
+        # 仅在账号确定退出时提示起点缺口，任务回收后再解除等待。
         if account in self.starting:
-            self.startup_done(account)
-            details.setdefault("event", "start_gap")
-            details.update(start_gap=True, since=self.since.isoformat())
-            message = f"未能确认订阅起点 {self.since.isoformat()}，可能有补读缺口。{message}"
+            since = self.since.isoformat()
+            error.setdefault("event", "start_gap")
+            error.update(start_gap=True, since=since)
+            error["message"] = f"未能确认订阅起点 {since}，可能有补读缺口。{error['message']}"
+        self.error(account, **error)
+
+    def error(self, account, code, message, *, retryable=False, **details) -> None:
         if self.machine:
             details.setdefault("event", "error")
             if account is not None:
@@ -292,13 +306,14 @@ class _Listener:
         if self.args.chat is not None:
             entity = await resolve_chat(self.client, self.args.chat)
             self.peer = await self.client.get_input_entity(entity)
-            await policy.check_chat(self.client, self.peer)
             self.target_id = await self.client.get_peer_id(self.peer)
 
         # 在第一次扫描前接收推送，避免在补读和实时监听之间漏掉消息。
         with ExitStack() as stack:
             if self.args.resume:
                 me = await self.client.get_me()
+                if self.args.account in self.stream.stopping:
+                    return
                 if me is None:
                     raise TgError("监听账号授权已失效。", code=2, kind="session_expired")
                 progress = stack.enter_context(
@@ -362,12 +377,19 @@ async def _listen_account(args, stream) -> int:
     while not stream.finished:
         try:
             # 每个并发任务分别进入账号上下文，重连后重新核对身份和权限。
-            async with run_with_client(args, raise_last_call_error=True) as client:
+            async with run_with_client(
+                args, startup_timeout=40, raise_last_call_error=True
+            ) as client:
+                # Python 3.10 的 wait_for 在连接完成与取消同时发生时可能仍返回客户端。
+                if args.account in stream.stopping:
+                    return 0
                 await listener.run(client)
             return 0
         except _OutputError:
             raise
         except Exception as exc:
+            if args.account in stream.stopping:
+                return 0
             error = agent_output.classify(exc)
             error.update(listener.reading)
             listener.reading.clear()
@@ -383,7 +405,7 @@ async def _listen_account(args, stream) -> int:
                     stream.error(args.account, **error)
                     await asyncio.sleep(delay)
                     continue
-            stream.error(args.account, **error)
+            stream.terminal_error(args.account, **error)
             if disconnected or error["code"] == "session_expired":
                 return 2
             if isinstance(exc, TgError):
@@ -417,25 +439,38 @@ async def _run(args) -> int:
         tasks[asyncio.create_task(_listen_account(options, stream))] = label
     loop = asyncio.get_running_loop()
     deadline = loop.time() + args.timeout if args.timeout else None
-    start_deadline = None
-    if args.once and len(stream.starting) > 1:
-        # 给健康账号留出消费时间。超出等待上限后放行，慢账号仍可在退出前完成初始化。
-        wait = min(_START_WAIT, args.timeout / 2) if args.timeout else _START_WAIT
-        start_deadline = loop.time() + wait
+    start_deadline = deadline
+    if deadline is None and args.once and len(stream.starting) > 1:
+        # 仅无总超时的多账号单次订阅设置独立上限，重连不重置计时。
+        start_deadline = loop.time() + _START_WAIT
     pending = set(tasks)
     result = 0
     try:
         while pending and not stream.finished:
-            starting = start_deadline is not None and bool(stream.starting)
-            until = start_deadline if starting else deadline
+            until = start_deadline if stream.starting else deadline
             remaining = max(0, until - loop.time()) if until is not None else None
             done, pending = await asyncio.wait(
                 pending, timeout=remaining, return_when=asyncio.FIRST_COMPLETED
             )
             if not done and not stream.finished:
+                seconds = args.timeout or _START_WAIT
                 for account in sorted(stream.starting):
-                    stream.error(account, **agent_output.classify(asyncio.TimeoutError()))
-                if starting:
+                    stream.terminal_error(
+                        account,
+                        code="timeout",
+                        message=f"等待初始化已达 {seconds} 秒，正在停止该账号监听。",
+                        retryable=True,
+                        timeout=seconds,
+                    )
+                if deadline is None:
+                    # 等待期间可能所有起点都已落盘，健康账号继续等待首条消息。
+                    expired = {
+                        task: account for task, account in tasks.items() if account in stream.starting
+                    }
+                    if expired:
+                        await stream.stop_accounts(expired)
+                        pending.difference_update(expired)
+                        result = max(result, 3)
                     continue
                 if stream.machine:
                     stream.line(
@@ -449,14 +484,13 @@ async def _run(args) -> int:
                 if task.cancelled():
                     # 连接上下文在交出客户端之前也可能被 SDK 中止，隔离到当前账号。
                     error = agent_output.classify(ConnectionError())
-                    stream.error(tasks[task], **error, event="disconnected")
+                    stream.terminal_error(tasks[task], **error, event="disconnected")
                     result = max(result, 2)
                 else:
                     result = max(result, task.result())
+                stream.startup_done(tasks[task])
     finally:
-        for task in pending:
-            task.cancel()
-        await asyncio.gather(*tasks, return_exceptions=True)
+        await stream.stop_accounts(tasks)
     # 其他账号可能先结束，写入失败的任务仍在清理连接。
     if stream.output_error is not None:
         raise _OutputError from stream.output_error
